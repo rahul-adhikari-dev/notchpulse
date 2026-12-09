@@ -111,3 +111,7 @@ You only need to do this once.
 ## Build from source
 
 Developers can build it with `./scripts/build.sh` (needs Xcode or the Command Line Tools).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
