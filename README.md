@@ -21,7 +21,7 @@
 |:---:|:---:|:---:|
 | <img src="docs/page-system.png" width="270" alt="System page"> | <img src="docs/page-today.png" width="270" alt="Today page"> | <img src="docs/page-tools.png" width="270" alt="Tools page"> |
 
-A tiny menu-bar-less Mac app that lives in the notch. It shows live CPU and memory
+A tiny Mac app that lives in the notch. It shows live CPU and memory
 in the "ears" either side of the notch; **hover over it (or click)** and it opens a panel with three
 pages. **Swipe sideways with two fingers** (or click the tabs) to move between them:
 
@@ -45,7 +45,7 @@ pages. **Swipe sideways with two fingers** (or click the tabs) to move between t
 **Tools**
 - **Now playing** for Spotify and Music, with previous / play-pause / next
 - **File shelf**: drag a file onto the notch to park it, drag it out anywhere later
-  (double-click opens it). Files are referenced, not copied.
+  (double-click opens it). The shelf keeps a link to each file, not a copy.
 - **Quick toggles**: keep the Mac awake (30 min / 1 h / 2 h / until off), dark mode, hide desktop
   icons, and sleep the display.
 
@@ -58,9 +58,6 @@ pages. **Swipe sideways with two fingers** (or click the tabs) to move between t
 - A **green dot** while any app is using the camera, an **orange dot** for the microphone, and a
   cup while keep-awake is on.
 - The notch stays put while you swipe between desktops.
-
-The panel is never taller than 3 rows of tiles. A page with more than 6 tiles continues on another
-slide instead of growing.
 
 **Alerts** send a notification and make a glowing strip appear under the notch when CPU stays
 above 90% for a minute, the battery drops to 20%, or the disk has less than 10 GB free
@@ -76,45 +73,30 @@ Right-click the notch for quick toggles: **Show CPU & RAM beside notch** (turn i
 exactly the size of the notch), **Open on Hover**, **Launch at Login**, **Settings…** and **Quit**.
 On Macs without a notch it draws a black pill at top-centre instead.
 
-Requires macOS 13+. Native Swift/SwiftUI, no dependencies, no sandbox, no network access.
+Requires macOS 13 or later. No account, no internet connection, nothing leaves your Mac.
 
-### Lightweight by design
+### Light on your Mac
 
-Idle, NotchPulse uses about 0.1% CPU and ~26 MB of memory:
+NotchPulse uses about 0.1% CPU and around 30 MB of memory while closed. It only does real work
+while the panel is open, and it reacts to macOS events instead of constantly checking.
 
-- While closed it reads a few kernel counters every 2 s (adjustable to 5 s) and runs no child processes.
-  Calendar, Bluetooth, charger, downloads and camera / mic are all event-driven: macOS notifies the app,
-  so nothing polls. The one exception is clipboard history, which checks a change counter once a second.
-- Only the visible page of the panel is drawn, and the swipe listener exists only while the panel is open.
-  SwiftUI only redraws when a number shown beside the notch actually changes.
-- `ps`, the temperature sensor and the sparklines only run while the panel is open.
-- Hover uses an AppKit tracking area, which is event-driven, so there is no mouse polling.
-- Now playing listens for the notifications Spotify and Music already broadcast, with no polling.
-  AppleScript only runs when you press a button, or once when the panel opens.
-- The Pomodoro countdown's 1 s timer exists only while it is running. The alert glow animates
-  for a few seconds and then holds still.
+### Permissions and good to know
 
-### Permissions and caveats
-
-- **Now playing** asks for Automation permission ("NotchPulse wants to control Spotify/Music") the first time.
-  It never launches a player that isn't already running.
-- **Next meeting** asks for Calendar access the first time the Today page opens.
-- **Live events** for Bluetooth ask for Bluetooth access. Download events are off by default because they
-  ask for access to your Downloads folder; turn them on in Settings › Appearance.
-- **Dark mode** in Quick toggles asks once for permission to control System Events.
-  **Hide icons** restarts Finder to apply the change (its windows reopen).
-- **Camera / mic dots** can only say *that* a device is in use. macOS doesn't reveal which app is using it.
-- **AirPods battery** is best-effort: macOS has no public API for it, so some devices show just "Connected".
-- **Keep awake** ends when NotchPulse quits.
-- **Fixed position while switching desktops** uses a private macOS API. If an update removes it,
-  the notch just slides with the desktop as before.
-- **Notifications** need the bundled app (`./scripts/build.sh`); under `swift run` alerts are only logged.
-- **CPU temperature** comes from a private IOKit (IOHIDEventSystem) API, the same one the Stats app uses.
-  If a macOS update breaks it, the tile falls back to the system thermal state.
+- **Now playing** asks once for permission to control Spotify or Music. It never opens a player that isn't running.
+- **Next meeting** asks for Calendar access the first time you open the Today page.
+- **Bluetooth events** ask for Bluetooth access. **Download events** are off by default because they ask for
+  access to your Downloads folder; turn them on in Settings › Appearance.
+- **Dark mode** asks once for permission to control System Events. **Hide icons** restarts Finder.
+- **Camera / mic dots** show *that* a device is in use. macOS doesn't reveal which app is using it.
+- **AirPods battery** isn't always available, so some devices show just "Connected".
+- **Keep awake** ends when you quit NotchPulse.
+- **CPU temperature** and **staying put while you switch desktops** rely on parts of macOS that Apple
+  doesn't officially support. If an update breaks them, the tile shows Normal / Warm / Hot instead
+  and the notch slides with the desktop.
 
 ## Download
 
-Get the latest **NotchPulse.dmg** from [Releases](https://github.com/rahul-adhikari-dev/notchpulse/releases/latest),
+Get the latest **NotchPulse DMG** from [Releases](https://github.com/rahul-adhikari-dev/notchpulse/releases/latest),
 open it and drag NotchPulse into Applications.
 
 This build is not notarized by Apple yet, so the first launch is blocked. To open it:
@@ -126,89 +108,6 @@ This build is not notarized by Apple yet, so the first launch is blocked. To ope
 
 You only need to do this once.
 
-## Run it
+## Build from source
 
-```bash
-swift run            # quick test from Terminal
-```
-
-or open `Package.swift` in Xcode and press Run.
-
-## Build a distributable app
-
-```bash
-./scripts/build.sh
-```
-
-This produces `dist/NotchPulse.app` (with the app icon from `Resources/`), plus a `.dmg` and `.zip`.
-It builds for your Mac's own chip. That is all a notch Mac needs, since every notch Mac is Apple silicon.
-A universal build (`ARCHS="arm64 x86_64" ./scripts/build.sh`) needs full Xcode, not just the Command Line Tools.
-
-## Distribution without the App Store
-
-You don't need the App Store. The pieces:
-
-1. **Apple Developer Program ($99/yr)** gives you a *Developer ID Application* certificate.
-   Without it, the app is only ad-hoc signed and every user gets a Gatekeeper warning
-   (on recent macOS they must go to System Settings > Privacy & Security > Open Anyway).
-2. **Sign and build**
-   ```bash
-   SIGN_ID="Developer ID Application: Your Name (TEAMID)" \
-   BUNDLE_ID="io.github.rahul-adhikari-dev.notchpulse" VERSION=1.0.0 ./scripts/build.sh
-   ```
-3. **Notarize** (Apple scans it and issues a ticket so Gatekeeper trusts it)
-   ```bash
-   xcrun notarytool store-credentials "notchpulse-notary" \
-       --apple-id you@example.com --team-id TEAMID --password <app-specific-password>
-   ./scripts/notarize.sh dist/NotchPulse-1.0.0.dmg
-   ```
-4. **Publish** the notarized DMG on a GitHub Release (or your own site).
-5. **Optional: Homebrew** so people can `brew install --cask notchpulse`. Create a repo named
-   `homebrew-tap` with `Casks/notchpulse.rb`:
-   ```ruby
-   cask "notchpulse" do
-     version "1.0.0"
-     sha256 "<shasum -a 256 of the DMG>"
-     url "https://github.com/rahul-adhikari-dev/notchpulse/releases/download/v#{version}/NotchPulse-#{version}.dmg"
-     name "NotchPulse"
-     desc "Live system metrics in the Mac notch"
-     homepage "https://github.com/rahul-adhikari-dev/notchpulse"
-     depends_on macos: ">= :ventura"
-     app "NotchPulse.app"
-   end
-   ```
-   Users then run `brew install --cask rahul-adhikari-dev/tap/notchpulse`.
-6. **Optional: auto-updates** with [Sparkle](https://sparkle-project.org), which is the standard for
-   apps distributed outside the App Store.
-
-## Project layout
-
-| File | What it does |
-| --- | --- |
-| `NotchPulseApp.swift` | App entry, borderless panel, hover tracking, expand/collapse, launch at login |
-| `NotchModel.swift` | Notch geometry (notch size from the screen's safe-area insets) and UI state |
-| `NotchView.swift` | The SwiftUI shape, theme, logo mark, collapsed ears and all expanded tiles |
-| `AppSettings.swift` | Every preference, persisted in UserDefaults |
-| `SettingsWindow.swift` | The Settings window (General, Tiles, Alerts) |
-| `SystemMetrics.swift` | CPU (Mach), memory (vm_statistics64), network (getifaddrs), battery (IOKit), disk, top processes |
-| `Temperature.swift` | CPU die temperature via the private IOHIDEventSystem API (loaded with dlsym) |
-| `MetricsStore.swift` | Polling loop; heavy work only when open |
-| `Alerts.swift` | CPU / battery / disk alerts and notifications |
-| `FocusTimer.swift` | Pomodoro / countdown timer |
-| `NowPlaying.swift` | Spotify and Music state (distributed notifications) and controls (AppleScript) |
-| `Shelf.swift` | File shelf storage (bookmarks) |
-| `PanelLayout.swift` | Pages, slides and the panel height rules |
-| `AppStores.swift` | Bundles every data source for the views |
-| `CalendarStore.swift` | Next meeting and Join links (EventKit) |
-| `ClipboardStore.swift` | Clipboard history and pinned snippets |
-| `LiveEvents.swift` | Charger, Bluetooth and download events |
-| `DeviceInUse.swift` | Camera / mic in-use detection (CoreMediaIO, CoreAudio) |
-| `Toggles.swift` | Keep awake, dark mode, desktop icons, display sleep |
-| `SpaceLock.swift` | Keeps the notch fixed while switching desktops (private SkyLight API, loaded with dlsym) |
-| `Resources/AppIcon.icns` | App icon, generated by `swift scripts/make_icon.swift` (`AppIcon.png` is the 1024px master) |
-| `Resources/NotchPulse.entitlements` | Apple Events entitlement, used when signing with a Developer ID |
-
-## Ideas for next
-
-- GPU and per-app network usage
-- Sparkle auto-update and a landing page for the public release
+Developers can build it with `./scripts/build.sh` (needs Xcode or the Command Line Tools).
