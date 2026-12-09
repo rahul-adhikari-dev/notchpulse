@@ -35,15 +35,23 @@ struct ProcessUsage: Identifiable {
 
 final class CPUSampler {
     private var previous: [[UInt32]] = []
+    /// Cumulative (busy, all) ticks with timestamps, to average over a fixed window.
+    private var history: [(time: Date, busy: UInt64, all: UInt64)] = []
+    private var cumBusy: UInt64 = 0
+    private var cumAll: UInt64 = 0
+    /// Average over this many seconds, like Activity Monitor's update interval, so a single
+    /// short burst doesn't make the headline number jump around.
+    static let window: TimeInterval = 5
 
-    /// Returns overall load and per-core load, each in 0...1.
-    func sample() -> (overall: Double, perCore: [Double]) {
+    /// Load since the previous call (`overall`, for sparklines), the average over the last
+    /// `window` seconds (`smoothed`, the headline number), and per-core load. All in 0...1.
+    func sample() -> (overall: Double, smoothed: Double, perCore: [Double]) {
         var numCPU: natural_t = 0
         var info: processor_info_array_t?
         var count: mach_msg_type_number_t = 0
 
         let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPU, &info, &count)
-        guard kr == KERN_SUCCESS, let info else { return (0, []) }
+        guard kr == KERN_SUCCESS, let info else { return (0, 0, []) }
         defer {
             vm_deallocate(
                 mach_task_self_,
@@ -80,7 +88,19 @@ final class CPUSampler {
         }
         previous = ticks
         let overall = totalAll == 0 ? 0 : Double(totalBusy) / Double(totalAll)
-        return (overall, perCore)
+
+        let now = Date()
+        cumBusy += totalBusy
+        cumAll += totalAll
+        history.append((now, cumBusy, cumAll))
+        // Keep the newest entry that is at least `window` old as the baseline.
+        while history.count > 2, now.timeIntervalSince(history[1].time) >= Self.window {
+            history.removeFirst()
+        }
+        let base = history[0]
+        let dAll = cumAll - base.all
+        let smoothed = dAll == 0 ? overall : Double(cumBusy - base.busy) / Double(dAll)
+        return (overall, smoothed, perCore)
     }
 }
 
@@ -100,8 +120,12 @@ enum MemorySampler {
         guard kr == KERN_SUCCESS else { return MemoryInfo(usedBytes: 0, totalBytes: total) }
 
         let page = UInt64(getpagesize())
-        // Roughly what Activity Monitor calls "Memory Used": app + wired + compressed.
-        let usedPages = UInt64(stats.active_count) + UInt64(stats.wire_count) + UInt64(stats.compressor_page_count)
+        // Activity Monitor's "Memory Used" is everything except free memory and Cached Files
+        // (file-backed + purgeable pages, which macOS hands back the moment an app needs them).
+        // Checked against Activity Monitor: its App / Compressed / Cached Files match these counters exactly.
+        let totalPages = total / page
+        let reclaimable = UInt64(stats.free_count) + UInt64(stats.external_page_count) + UInt64(stats.purgeable_count)
+        let usedPages = totalPages > reclaimable ? totalPages - reclaimable : 0
         return MemoryInfo(usedBytes: min(usedPages * page, total), totalBytes: total)
     }
 }

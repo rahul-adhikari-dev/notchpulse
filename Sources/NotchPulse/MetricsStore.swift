@@ -107,7 +107,7 @@ final class MetricsStore: ObservableObject {
         }
 
         if isExpanded {
-            cpu = c.overall
+            cpu = c.smoothed
             cores = c.perCore
             memory = mem
             downRate = net.down
@@ -126,7 +126,7 @@ final class MetricsStore: ObservableObject {
         } else if settings.showEars {
             // Only touch @Published when the rounded figure in the ears changes.
             // With the ears hidden nothing visible depends on these, so publish nothing at all.
-            if Self.pct(c.overall) != Self.pct(cpu) { cpu = c.overall }
+            if Self.pct(c.smoothed) != Self.pct(cpu) { cpu = c.smoothed }
             if Self.pct(mem.fraction) != Self.pct(memory.fraction) { memory = mem }
         }
 
