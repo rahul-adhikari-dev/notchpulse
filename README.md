@@ -1,4 +1,25 @@
-# NotchPulse
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="NotchPulse icon">
+</p>
+
+<h1 align="center">NotchPulse</h1>
+
+<p align="center">
+  Live CPU and RAM in your MacBook's notch. Hover it for everything else.<br>
+  <a href="https://github.com/rahul-adhikari-dev/notchpulse/releases/latest"><b>Download the latest release</b></a>
+</p>
+
+<p align="center">
+  <img src="docs/demo.gif" width="800" alt="NotchPulse: the notch shows CPU and RAM, then opens into a panel">
+</p>
+
+<p align="center">
+  <img src="docs/notch-closed.png" width="259" alt="Closed notch with CPU and RAM">
+</p>
+
+| System | Today | Tools |
+|:---:|:---:|:---:|
+| <img src="docs/page-system.png" width="270" alt="System page"> | <img src="docs/page-today.png" width="270" alt="Today page"> | <img src="docs/page-tools.png" width="270" alt="Tools page"> |
 
 A tiny menu-bar-less Mac app that lives in the notch. It shows live CPU and memory
 in the "ears" either side of the notch; **hover over it (or click)** and it opens a panel with three
