@@ -8,11 +8,12 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             general.tabItem { Label("General", systemImage: "gearshape") }
+            appearance.tabItem { Label("Appearance", systemImage: "rectangle.topthird.inset.filled") }
             tiles.tabItem { Label("Tiles", systemImage: "square.grid.2x2") }
             alerts.tabItem { Label("Alerts", systemImage: "bell") }
         }
         .padding(16)
-        .frame(width: 440, height: 400)
+        .frame(width: 480, height: 470)
     }
 
     // MARK: General
@@ -64,34 +65,95 @@ struct SettingsView: View {
 
     private var tiles: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Drag to reorder. Tiles fill the panel two per row.")
+            Text("Swipe sideways on the open panel to change page. Each page shows up to 3 rows; extra tiles spill onto another slide.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             List {
-                ForEach(settings.tileOrder) { kind in
-                    HStack {
-                        Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
-                        Image(systemName: kind.systemImage).frame(width: 20)
-                        Text(kind.title)
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { !settings.hiddenTiles.contains(kind) },
-                            set: { settings.setVisible(kind, $0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                ForEach(PanelPage.allCases) { page in
+                    Section(page.title) {
+                        ForEach(settings.tileOrder.filter { settings.page(of: $0) == page }) { kind in
+                            tileRow(kind)
+                        }
+                        .onMove { from, to in move(in: page, from: from, to: to) }
                     }
-                    .padding(.vertical, 2)
                 }
-                .onMove { settings.tileOrder.move(fromOffsets: $0, toOffset: $1) }
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
             Button("Reset to defaults") {
                 settings.tileOrder = TileKind.allCases
                 settings.hiddenTiles = []
+                settings.tilePages = Dictionary(uniqueKeysWithValues: TileKind.allCases.map { ($0, $0.defaultPage) })
             }
         }
+    }
+
+    private func tileRow(_ kind: TileKind) -> some View {
+        HStack {
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
+            Image(systemName: kind.systemImage).frame(width: 20)
+            Text(kind.title)
+            Spacer()
+            Picker("", selection: Binding(
+                get: { settings.page(of: kind) },
+                set: { settings.tilePages[kind] = $0 }
+            )) {
+                ForEach(PanelPage.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .controlSize(.small)
+            Toggle("", isOn: Binding(
+                get: { settings.isVisible(kind) },
+                set: { settings.setVisible(kind, $0) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Reorders within one page, keeping every other tile's position in the global order.
+    private func move(in page: PanelPage, from: IndexSet, to: Int) {
+        var pageTiles = settings.tileOrder.filter { settings.page(of: $0) == page }
+        pageTiles.move(fromOffsets: from, toOffset: to)
+        var it = pageTiles.makeIterator()
+        settings.tileOrder = settings.tileOrder.map { settings.page(of: $0) == page ? it.next()! : $0 }
+    }
+
+    // MARK: Appearance
+
+    private var appearance: some View {
+        Form {
+            Section("Placement") {
+                Picker("Show on", selection: $settings.screenChoice) {
+                    ForEach(ScreenChoice.allCases) { Text($0.title).tag($0) }
+                }
+                Text("Screens without a notch get a black pill at the top centre.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Panel size") {
+                Picker("Width", selection: $settings.panelWidth) {
+                    ForEach(PanelWidth.allCases) { Text("\($0.title) (\(Int($0.points)) pt)").tag($0) }
+                }
+                Toggle("Three tiles per row", isOn: $settings.threePerRow)
+                    .disabled(settings.panelWidth != .wide)
+                Text("The panel is at most 3 rows tall, and shorter on small screens. Three per row needs the Wide size.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Live events in the notch") {
+                Toggle("Charger plugged in / unplugged", isOn: $settings.eventCharging)
+                Toggle("Bluetooth device connected (AirPods battery when available)", isOn: $settings.eventBluetooth)
+                Toggle("Download finished", isOn: $settings.eventDownloads)
+                Text("Downloads asks macOS for access to your Downloads folder the first time.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 
     // MARK: Alerts
@@ -140,7 +202,7 @@ final class SettingsWindowController {
     func show() {
         if window == nil {
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 472, height: 432),
+                contentRect: NSRect(x: 0, y: 0, width: 512, height: 502),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false

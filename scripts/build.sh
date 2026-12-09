@@ -52,7 +52,13 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>NSHighResolutionCapable</key>    <true/>
   <key>LSApplicationCategoryType</key>  <string>public.app-category.utilities</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>NotchPulse shows the current track from Spotify or Music and lets you play, pause and skip.</string>
+  <string>NotchPulse controls Spotify or Music playback and switches dark mode from Quick toggles.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>NotchPulse shows your next meeting in the notch, with a Join button.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>NotchPulse shows your next meeting in the notch, with a Join button.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>NotchPulse shows a Bluetooth device, like AirPods, and its battery when it connects.</string>
 </dict>
 </plist>
 EOF

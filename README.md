@@ -1,26 +1,55 @@
 # NotchPulse
 
 A tiny menu-bar-less Mac app that lives in the notch. It shows live CPU and memory
-in the "ears" either side of the notch; **hover over it (or click)** and it expands into a panel with:
+in the "ears" either side of the notch; **hover over it (or click)** and it opens a panel with three
+pages. **Swipe sideways with two fingers** (or click the tabs) to move between them:
 
+**System**
 - CPU load, sparkline, core count and CPU temperature
-- Memory used / total
+- Memory used / total (same figure as Activity Monitor's "Memory Used")
 - Network down / up with a sparkline
 - Battery (level, charging, time remaining) or thermal state on desktop Macs
 - Disk free space
 - Top 3 processes by CPU, each with a quit button (click ×, then **Quit?** to confirm)
-- **Pomodoro timer**: 25 min work / 5 min break (lengths in Settings) or a custom timer.
-  While it runs, the countdown shows beside the closed notch.
+
+**Today**
+- **Next meeting** from your Mac's Calendar (including Google / Outlook accounts added there), with a
+  **Join** button for Zoom, Meet, Teams and Webex links. Within 10 minutes of a meeting the ear shows
+  "MEET 4m".
+- **Pomodoro timer**: 25 min work / 5 min break, or a custom timer. While it runs, the countdown
+  shows beside the closed notch.
+- **Clipboard history**: your last 20 text copies; click one to copy it again, pin the ones you reuse.
+  Copies from password managers are never recorded, and history is kept in memory only.
+
+**Tools**
 - **Now playing** for Spotify and Music, with previous / play-pause / next
 - **File shelf**: drag a file onto the notch to park it, drag it out anywhere later
   (double-click opens it). Files are referenced, not copied.
+- **Quick toggles**: keep the Mac awake (30 min / 1 h / 2 h / until off), dark mode, hide desktop
+  icons, and sleep the display.
+
+**In the closed notch**
+- The ears show one thing at a time, in this order: a live event, a meeting within 10 minutes,
+  the running timer, then CPU / RAM.
+- **Live events**: the notch briefly widens when you plug in the charger (with the charge %),
+  when AirPods or another Bluetooth device connects (with its battery when macOS reveals it),
+  or when a download finishes.
+- A **green dot** while any app is using the camera, an **orange dot** for the microphone, and a
+  cup while keep-awake is on.
+- The notch stays put while you swipe between desktops.
+
+The panel is never taller than 3 rows of tiles. A page with more than 6 tiles continues on another
+slide instead of growing.
 
 **Alerts** send a notification and make a glowing strip appear under the notch when CPU stays
 above 90% for a minute, the battery drops to 20%, or the disk has less than 10 GB free
 (all adjustable, each repeats at most every 30 minutes).
 
-**Settings** (right-click the notch › Settings…, or the gear in the panel): hover to open and its delay,
-which tiles show and their order, refresh rate, °C / °F, Pomodoro lengths and alert thresholds.
+**Settings** (right-click the notch › Settings…, or the gear in the panel):
+- **General:** hover to open and its delay, refresh rate, °C / °F and Pomodoro lengths.
+- **Appearance:** which display to use, panel width, three tiles per row, and which live events to show.
+- **Tiles:** which tiles show, which page each one is on, and their order.
+- **Alerts:** the alert thresholds.
 
 Right-click the notch for quick toggles: **Show CPU & RAM beside notch** (turn it off and the closed state is
 exactly the size of the notch), **Open on Hover**, **Launch at Login**, **Settings…** and **Quit**.
@@ -33,6 +62,9 @@ Requires macOS 13+. Native Swift/SwiftUI, no dependencies, no sandbox, no networ
 Idle, NotchPulse uses about 0.1% CPU and ~26 MB of memory:
 
 - While closed it reads a few kernel counters every 2 s (adjustable to 5 s) and runs no child processes.
+  Calendar, Bluetooth, charger, downloads and camera / mic are all event-driven: macOS notifies the app,
+  so nothing polls. The one exception is clipboard history, which checks a change counter once a second.
+- Only the visible page of the panel is drawn, and the swipe listener exists only while the panel is open.
   SwiftUI only redraws when a number shown beside the notch actually changes.
 - `ps`, the temperature sensor and the sparklines only run while the panel is open.
 - Hover uses an AppKit tracking area, which is event-driven, so there is no mouse polling.
@@ -45,6 +77,16 @@ Idle, NotchPulse uses about 0.1% CPU and ~26 MB of memory:
 
 - **Now playing** asks for Automation permission ("NotchPulse wants to control Spotify/Music") the first time.
   It never launches a player that isn't already running.
+- **Next meeting** asks for Calendar access the first time the Today page opens.
+- **Live events** for Bluetooth ask for Bluetooth access. Download events are off by default because they
+  ask for access to your Downloads folder; turn them on in Settings › Appearance.
+- **Dark mode** in Quick toggles asks once for permission to control System Events.
+  **Hide icons** restarts Finder to apply the change (its windows reopen).
+- **Camera / mic dots** can only say *that* a device is in use. macOS doesn't reveal which app is using it.
+- **AirPods battery** is best-effort: macOS has no public API for it, so some devices show just "Connected".
+- **Keep awake** ends when NotchPulse quits.
+- **Fixed position while switching desktops** uses a private macOS API. If an update removes it,
+  the notch just slides with the desktop as before.
 - **Notifications** need the bundled app (`./scripts/build.sh`); under `swift run` alerts are only logged.
 - **CPU temperature** comes from a private IOKit (IOHIDEventSystem) API, the same one the Stats app uses.
   If a macOS update breaks it, the tile falls back to the system thermal state.
@@ -134,11 +176,18 @@ You don't need the App Store. The pieces:
 | `FocusTimer.swift` | Pomodoro / countdown timer |
 | `NowPlaying.swift` | Spotify and Music state (distributed notifications) and controls (AppleScript) |
 | `Shelf.swift` | File shelf storage (bookmarks) |
+| `PanelLayout.swift` | Pages, slides and the panel height rules |
+| `AppStores.swift` | Bundles every data source for the views |
+| `CalendarStore.swift` | Next meeting and Join links (EventKit) |
+| `ClipboardStore.swift` | Clipboard history and pinned snippets |
+| `LiveEvents.swift` | Charger, Bluetooth and download events |
+| `DeviceInUse.swift` | Camera / mic in-use detection (CoreMediaIO, CoreAudio) |
+| `Toggles.swift` | Keep awake, dark mode, desktop icons, display sleep |
+| `SpaceLock.swift` | Keeps the notch fixed while switching desktops (private SkyLight API, loaded with dlsym) |
 | `Resources/AppIcon.icns` | App icon, generated by `swift scripts/make_icon.swift` (`AppIcon.png` is the 1024px master) |
 | `Resources/NotchPulse.entitlements` | Apple Events entitlement, used when signing with a Developer ID |
 
 ## Ideas for next
 
 - GPU and per-app network usage
-- Calendar: next meeting in the closed notch
 - Sparkle auto-update and a landing page for the public release

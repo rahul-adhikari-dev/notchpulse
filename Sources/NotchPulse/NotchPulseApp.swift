@@ -62,18 +62,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var container: TrackingContainer?
     private let state = NotchState()
     private let settings = AppSettings()
-    private lazy var metrics = MetricsStore(settings: settings)
-    private lazy var timer = FocusTimer(settings: settings) { [weak self] phase in self?.timerFinished(phase) }
-    private let shelf = ShelfStore()
-    private let nowPlaying = NowPlayingStore()
+    private lazy var stores = AppStores(settings: settings) { [weak self] phase in self?.timerFinished(phase) }
     private lazy var settingsWindow = SettingsWindowController(settings: settings)
+    private let spaceLock = SpaceLock()
     private var clickMonitor: Any?
+    private var panelMonitors: [Any] = []        // only exist while the panel is open
     private var hoverWork: DispatchWorkItem?
+    /// Set when the panel closes; hover can't reopen it until the pointer has left the notch once.
+    private var hoverSuppressed = false
     private var cancellables: Set<AnyCancellable> = []
+
+    // Carousel swipe tracking
+    private var swipeAccum: CGFloat = 0
+    private var swipeFired = false
+    private var lastWheelStep = Date.distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // no Dock icon, no app menu
         Notifier.requestAuthorization()
+        NotchGeometry.screenChoice = settings.screenChoice
+        state.geometry = NotchGeometry.current()
 
         let panel = NotchPanel(
             contentRect: .zero,
@@ -92,10 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let root = NotchView(
             state: state,
             settings: settings,
-            metrics: metrics,
-            timer: timer,
-            shelf: shelf,
-            nowPlaying: nowPlaying,
+            stores: stores,
             setExpanded: { [weak self] expanded in
                 self?.state.openedByHover = false
                 self?.setExpanded(expanded)
@@ -103,7 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openSettings: { [weak self] in
                 self?.setExpanded(false)
                 self?.settingsWindow.show()
-            }
+            },
+            selectSlide: { [weak self] i in self?.selectSlide(i) }
         )
         let host = NSHostingView(rootView: root)
         if #available(macOS 14.0, *) {
@@ -113,10 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let container = TrackingContainer()
         container.addSubview(host)
-        container.trackingRectProvider = { [weak self, weak container] in
-            guard let self, let container else { return .zero }
-            return self.hoverRect(in: container.bounds)
-        }
+        container.trackingRectProvider = { [weak container] in container?.bounds ?? .zero }
         container.onEnter = { [weak self] in self?.pointerEntered() }
         container.onExit = { [weak self] in self?.pointerExited() }
         panel.contentView = container
@@ -124,12 +127,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.panel = panel
         self.container = container
 
-        metrics.alerts = AlertMonitor(settings: settings) { [weak self] color in self?.showPulse(color) }
+        stores.metrics.alerts = AlertMonitor(settings: settings) { [weak self] color in self?.showPulse(color) }
+        stores.events.apply()
+        stores.clipboard.setEnabled(settings.isVisible(.clipboard))
 
         recomputeSizes()
         applyFrame(expanded: false)
         panel.orderFrontRegardless()
-        metrics.start()
+        // Keep the notch fixed while swiping between desktops (falls back gracefully if unavailable).
+        // Hidden escape hatch: `defaults write <bundle id> disableSpaceLock -bool true`.
+        if !UserDefaults.standard.bool(forKey: "disableSpaceLock") { spaceLock.pin(panel) }
+        stores.metrics.start()
         observeChanges()
 
         NotificationCenter.default.addObserver(
@@ -147,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: Reacting to settings / timer / drags
+    // MARK: Reacting to settings / stores / drags
 
     private func observeChanges() {
         let resize: () -> Void = { [weak self] in
@@ -156,20 +164,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.$showEars.removeDuplicates().dropFirst().sink { _ in resize() }.store(in: &cancellables)
         settings.$tileOrder.dropFirst().sink { _ in resize() }.store(in: &cancellables)
-        settings.$hiddenTiles.dropFirst().sink { _ in resize() }.store(in: &cancellables)
-        Publishers.CombineLatest3(timer.$isRunning, timer.$remaining, timer.$total)
+        settings.$tilePages.dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        settings.$panelWidth.dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        settings.$threePerRow.dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        settings.$hiddenTiles.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.stores.clipboard.setEnabled(self.settings.isVisible(.clipboard))
+                self.recomputeSizesAndFrame()
+            }
+        }.store(in: &cancellables)
+        settings.$screenChoice.dropFirst().sink { [weak self] choice in
+            NotchGeometry.screenChoice = choice
+            DispatchQueue.main.async { self?.screensChanged() }
+        }.store(in: &cancellables)
+        Publishers.MergeMany(settings.$eventCharging, settings.$eventBluetooth, settings.$eventDownloads)
+            .dropFirst(3)
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.stores.events.apply() } }
+            .store(in: &cancellables)
+
+        // Anything that can change what the ears show, or how wide they are.
+        Publishers.CombineLatest3(stores.timer.$isRunning, stores.timer.$remaining, stores.timer.$total)
             .map { running, remaining, total in running || remaining < total }
             .removeDuplicates()
             .dropFirst()
             .sink { _ in resize() }
             .store(in: &cancellables)
+        stores.events.$current.map { $0 != nil }.removeDuplicates().dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        stores.calendar.$next.map { $0?.id }.removeDuplicates().dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        stores.calendar.$now.sink { _ in resize() }.store(in: &cancellables)
+        stores.devices.$cameraOn.dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        stores.devices.$micOn.dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        stores.keepAwake.$isOn.dropFirst().sink { _ in resize() }.store(in: &cancellables)
 
-        // A file dragged over the closed notch opens the panel so it can be dropped on the shelf.
+        // A file dragged over the closed notch opens the panel on the shelf's page.
         state.$isDropTargeted.removeDuplicates().sink { [weak self] targeted in
             guard let self, targeted, !self.state.isExpanded else { return }
             DispatchQueue.main.async {
                 self.state.openedByHover = true
                 self.setExpanded(true)
+                if let i = self.currentSlides().firstIndex(where: { $0.tiles.contains(.shelf) }) { self.selectSlide(i) }
             }
         }.store(in: &cancellables)
     }
@@ -177,15 +211,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func screensChanged() {
         state.geometry = NotchGeometry.current()
         recomputeSizesAndFrame()
+        if let panel, !UserDefaults.standard.bool(forKey: "disableSpaceLock") { spaceLock.pin(panel) }
     }
+
+    private func currentSlides() -> [Slide] { PanelLayout.slides(settings, rowLimit: state.rowLimit) }
 
     private func recomputeSizes() {
         let g = state.geometry
-        var collapsed = g.collapsedSize(showEars: settings.showEars || timer.isActive)
+        let ear = EarContent.earWidth(stores)
+        if state.earWidth != ear { state.earWidth = ear }
+        var collapsed = g.collapsedSize(earWidth: ear)
         if state.pulse != nil { collapsed.height += NotchGeometry.pulseHeight }
         if state.collapsedSize != collapsed { state.collapsedSize = collapsed }
-        let expanded = g.expandedSize(tileCount: settings.visibleTiles.count)
+
+        // Same height as before or smaller: at most 3 rows, fewer if the screen is short or no page needs 3.
+        let limit = PanelLayout.rowsThatFit(screen: NotchGeometry.targetScreen(), notchHeight: g.notchHeight)
+        if state.rowLimit != limit { state.rowLimit = limit }
+        let slides = PanelLayout.slides(settings, rowLimit: limit)
+        let rows = PanelLayout.rowsNeeded(slides, columns: PanelLayout.columns(settings))
+        let expanded = g.expandedSize(width: settings.panelWidth.points, rows: rows, tabs: slides.count > 1)
         if state.expandedSize != expanded { state.expandedSize = expanded }
+        if state.slideIndex >= slides.count { state.slideIndex = max(slides.count - 1, 0) }
     }
 
     private func recomputeSizesAndFrame() {
@@ -193,17 +239,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyFrame(expanded: state.isExpanded)
     }
 
+    // MARK: Carousel
+
+    private func selectSlide(_ i: Int) {
+        let slides = currentSlides()
+        guard slides.indices.contains(i), i != state.slideIndex else { return }
+        state.slideForward = i > state.slideIndex
+        state.slideIndex = i
+        settings.lastSlide = slides[i].id
+    }
+
+    /// Two-finger horizontal swipe on the open panel: one page per gesture.
+    /// Vertical scrolls pass through untouched (the clipboard list scrolls normally).
+    private func handleScroll(_ e: NSEvent) -> Bool {
+        guard state.isExpanded, e.window === panel else { return false }
+        let dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
+        if e.phase == .began || e.phase == .mayBegin {
+            swipeAccum = 0
+            swipeFired = false
+        }
+        let horizontal = abs(dx) > abs(dy)
+        if !e.momentumPhase.isEmpty { return horizontal }
+        guard horizontal else { return false }
+
+        // With natural scrolling on, fingers moving left give a negative delta; reversed if it's off.
+        func step(_ delta: CGFloat) {
+            let fingersLeft = e.isDirectionInvertedFromDevice ? delta < 0 : delta > 0
+            let target = state.slideIndex + (fingersLeft ? 1 : -1)
+            selectSlide(target)
+        }
+        if e.phase.isEmpty {
+            // A mouse wheel tilt or Shift-scroll: throttle so one notch = one page.
+            if Date().timeIntervalSince(lastWheelStep) > 0.35, abs(dx) > 0.5 {
+                lastWheelStep = Date()
+                step(dx)
+            }
+            return true
+        }
+        swipeAccum += dx
+        if !swipeFired, abs(swipeAccum) > 30 {
+            swipeFired = true
+            step(swipeAccum)
+        }
+        return true
+    }
+
     // MARK: Hover
 
-    /// The whole visible shape: the notch and its ears when closed, the panel when open.
-    private func hoverRect(in bounds: NSRect) -> NSRect { bounds }
+    /// The closed notch (plus ears) in screen coordinates.
+    private func collapsedScreenRect() -> NSRect {
+        let screen = NotchGeometry.targetScreen()
+        let size = state.collapsedSize
+        return NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
+                      width: size.width, height: size.height)
+    }
 
     private func pointerEntered() {
         hoverWork?.cancel()
         hoverWork = nil
-        guard settings.hoverToExpand, !state.isExpanded else { return }
+        // Right after closing, the window is still full size for a moment under the pointer; that is
+        // not a hover over the notch, so require the pointer to really be on the closed notch.
+        guard settings.hoverToExpand, !state.isExpanded, !hoverSuppressed,
+              collapsedScreenRect().contains(NSEvent.mouseLocation) else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.state.isExpanded else { return }
+            guard let self, !self.state.isExpanded,
+                  self.collapsedScreenRect().contains(NSEvent.mouseLocation) else { return }
             self.state.openedByHover = true
             self.setExpanded(true)
         }
@@ -214,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func pointerExited() {
         hoverWork?.cancel()
         hoverWork = nil
+        if !state.isExpanded { hoverSuppressed = false }
         guard state.isExpanded, state.openedByHover else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.state.openedByHover else { return }
@@ -245,27 +346,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func setExpanded(_ expanded: Bool) {
         guard expanded != state.isExpanded else { return }
         hoverWork?.cancel()
-        metrics.setExpanded(expanded)
+        stores.metrics.setExpanded(expanded)
 
         if expanded {
             if state.pulse != nil {
                 state.pulse = nil
-                recomputeSizes()
             }
+            recomputeSizes()
+            // Reopen on the page you were last on.
+            if let i = currentSlides().firstIndex(where: { $0.id == settings.lastSlide }) { state.slideIndex = i }
             // Grow the window first, then animate the shape into it.
             applyFrame(expanded: true)
             state.isExpanded = true
             container?.updateTrackingAreas()
+            installPanelMonitors()
         } else {
             // Animate the shape back down, then shrink the window so it stops covering other apps.
             state.isExpanded = false
             state.openedByHover = false
+            // Don't let the pointer that's still over the shrinking panel reopen it straight away.
+            hoverSuppressed = collapsedScreenRect().contains(NSEvent.mouseLocation)
+            removePanelMonitors()
             container?.updateTrackingAreas()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, !self.state.isExpanded else { return }
-                self.applyFrame(expanded: false)
+                self.recomputeSizesAndFrame()
             }
         }
+    }
+
+    /// Swipe and click-to-pin listeners. Installed on open, removed on close, so they cost nothing otherwise.
+    private func installPanelMonitors() {
+        removePanelMonitors()
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] e in
+            let consumed = MainActor.assumeIsolated { self?.handleScroll(e) ?? false }
+            return consumed ? nil : e
+        }) { panelMonitors.append(m) }
+        // Clicking inside a hover-opened panel pins it open, so it doesn't vanish while you use a tile.
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { [weak self] e in
+            MainActor.assumeIsolated {
+                if let self, e.window === self.panel { self.state.openedByHover = false }
+            }
+            return e
+        }) { panelMonitors.append(m) }
+    }
+
+    private func removePanelMonitors() {
+        panelMonitors.forEach(NSEvent.removeMonitor)
+        panelMonitors.removeAll()
     }
 
     private func applyFrame(expanded: Bool) {

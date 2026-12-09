@@ -2,7 +2,15 @@ import Foundation
 import SwiftUI
 
 enum TileKind: String, CaseIterable, Identifiable, Codable {
-    case cpu, memory, network, power, disk, processes, timer, nowPlaying, shelf
+    case cpu, memory, network, power, disk, processes, calendar, timer, clipboard, nowPlaying, shelf, toggles
+
+    var defaultPage: PanelPage {
+        switch self {
+        case .cpu, .memory, .network, .power, .disk, .processes: return .system
+        case .calendar, .timer, .clipboard: return .today
+        case .nowPlaying, .shelf, .toggles: return .tools
+        }
+    }
 
     var id: String { rawValue }
 
@@ -17,6 +25,9 @@ enum TileKind: String, CaseIterable, Identifiable, Codable {
         case .timer: return "Pomodoro timer"
         case .nowPlaying: return "Now playing"
         case .shelf: return "File shelf"
+        case .calendar: return "Next meeting"
+        case .clipboard: return "Clipboard history"
+        case .toggles: return "Quick toggles"
         }
     }
 
@@ -31,6 +42,9 @@ enum TileKind: String, CaseIterable, Identifiable, Codable {
         case .timer: return "timer"
         case .nowPlaying: return "music.note"
         case .shelf: return "tray"
+        case .calendar: return "calendar"
+        case .clipboard: return "doc.on.clipboard"
+        case .toggles: return "switch.2"
         }
     }
 }
@@ -70,6 +84,18 @@ final class AppSettings: ObservableObject {
     @Published var diskAlertEnabled: Bool { didSet { d.set(diskAlertEnabled, forKey: "diskAlertEnabled") } }
     @Published var diskAlertGB: Double { didSet { d.set(diskAlertGB, forKey: "diskAlertGB") } }
 
+    @Published var tilePages: [TileKind: PanelPage] {
+        didSet { d.set(Dictionary(uniqueKeysWithValues: tilePages.map { ($0.key.rawValue, $0.value.rawValue) }), forKey: "tilePages") }
+    }
+    @Published var panelWidth: PanelWidth { didSet { d.set(panelWidth.rawValue, forKey: "panelWidth") } }
+    @Published var threePerRow: Bool { didSet { d.set(threePerRow, forKey: "threePerRow") } }
+    @Published var screenChoice: ScreenChoice { didSet { d.set(screenChoice.rawValue, forKey: "screenChoice") } }
+    @Published var lastSlide: String { didSet { d.set(lastSlide, forKey: "lastSlide") } }
+
+    @Published var eventCharging: Bool { didSet { d.set(eventCharging, forKey: "eventCharging") } }
+    @Published var eventBluetooth: Bool { didSet { d.set(eventBluetooth, forKey: "eventBluetooth") } }
+    @Published var eventDownloads: Bool { didSet { d.set(eventDownloads, forKey: "eventDownloads") } }
+
     @Published var workMinutes: Double { didSet { d.set(workMinutes, forKey: "workMinutes") } }
     @Published var breakMinutes: Double { didSet { d.set(breakMinutes, forKey: "breakMinutes") } }
 
@@ -99,11 +125,31 @@ final class AppSettings: ObservableObject {
         diskAlertEnabled = bool("diskAlertEnabled", true)
         diskAlertGB = num("diskAlertGB", 10)
 
+        let savedPages = d.dictionary(forKey: "tilePages") as? [String: String] ?? [:]
+        var pages: [TileKind: PanelPage] = [:]
+        for k in TileKind.allCases {
+            pages[k] = savedPages[k.rawValue].flatMap(PanelPage.init(rawValue:)) ?? k.defaultPage
+        }
+        tilePages = pages
+        panelWidth = PanelWidth(rawValue: d.string(forKey: "panelWidth") ?? "") ?? .regular
+        threePerRow = bool("threePerRow", false)
+        screenChoice = ScreenChoice(rawValue: d.string(forKey: "screenChoice") ?? "") ?? .builtIn
+        lastSlide = d.string(forKey: "lastSlide") ?? ""
+
+        eventCharging = bool("eventCharging", true)
+        eventBluetooth = bool("eventBluetooth", true)
+        // Watching ~/Downloads triggers a macOS folder-access prompt, so it's opt-in.
+        eventDownloads = bool("eventDownloads", false)
+
         workMinutes = num("workMinutes", 25)
         breakMinutes = num("breakMinutes", 5)
     }
 
     var visibleTiles: [TileKind] { tileOrder.filter { !hiddenTiles.contains($0) } }
+
+    func page(of kind: TileKind) -> PanelPage { tilePages[kind] ?? kind.defaultPage }
+
+    func isVisible(_ kind: TileKind) -> Bool { !hiddenTiles.contains(kind) }
 
     func setVisible(_ kind: TileKind, _ visible: Bool) {
         if visible { hiddenTiles.remove(kind) } else { hiddenTiles.insert(kind) }

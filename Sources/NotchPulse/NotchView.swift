@@ -47,17 +47,15 @@ extension EnvironmentValues {
 
 // MARK: - Root
 
-/// The root only observes the notch state and settings. Metrics, timer, shelf and now playing are
-/// observed by the small views that show them, so a metrics tick never re-renders the whole tree.
+/// The root only observes the notch state and settings. Each data source is observed by the small view
+/// that shows it, so a metrics tick never re-renders the whole tree.
 struct NotchView: View {
     @ObservedObject var state: NotchState
     @ObservedObject var settings: AppSettings
-    let metrics: MetricsStore
-    let timer: FocusTimer
-    let shelf: ShelfStore
-    let nowPlaying: NowPlayingStore
+    let stores: AppStores
     let setExpanded: (Bool) -> Void
     let openSettings: () -> Void
+    let selectSlide: (Int) -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -75,20 +73,21 @@ struct NotchView: View {
 
             if state.isExpanded {
                 ExpandedPanel(
-                    metrics: metrics, settings: settings, timer: timer, shelf: shelf, nowPlaying: nowPlaying,
-                    geometry: g, openSettings: openSettings
+                    state: state, settings: settings, metrics: stores.metrics, stores: stores,
+                    geometry: g, openSettings: openSettings, selectSlide: selectSlide
                 ) { setExpanded(false) }
                 .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.1)))
             } else {
                 CollapsedBar(
-                    metrics: metrics,
-                    timer: timer,
+                    stores: stores,
+                    metrics: stores.metrics,
                     geometry: g,
+                    earWidth: state.earWidth,
                     showEars: settings.showEars,
                     pulse: state.pulse,
-                    acceptsDrops: !settings.hiddenTiles.contains(.shelf),
+                    acceptsDrops: settings.isVisible(.shelf),
                     isDropTargeted: $state.isDropTargeted,
-                    onDrop: { shelf.add($0) },
+                    onDrop: { stores.shelf.add($0) },
                     onOpen: { setExpanded(true) }
                 )
                 .transition(.opacity)
@@ -98,6 +97,7 @@ struct NotchView: View {
         .frame(width: size.width, height: size.height)
         .clipShape(NotchShape(bottomRadius: radius))
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: state.isExpanded)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: state.earWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contextMenu {
             Button((settings.showEars ? "✓ " : "") + "Show CPU & RAM beside notch") { settings.showEars.toggle() }
@@ -190,9 +190,10 @@ struct LogoMark: View {
 // MARK: - Collapsed: slim readouts beside the notch, click (or hover) the centre to open
 
 struct CollapsedBar: View {
+    let stores: AppStores
     @ObservedObject var metrics: MetricsStore
-    let timer: FocusTimer
     let geometry: NotchGeometry
+    let earWidth: CGFloat
     let showEars: Bool
     let pulse: Color?
     let acceptsDrops: Bool
@@ -203,7 +204,12 @@ struct CollapsedBar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                TimerOrEar(timer: timer, showEars: showEars, label: "CPU", value: metrics.cpu, side: .leading)
+                if earWidth > 0 {
+                    Ears(stores: stores, timer: stores.timer, calendar: stores.calendar, events: stores.events,
+                         devices: stores.devices, keepAwake: stores.keepAwake,
+                         cpu: metrics.cpu, ram: metrics.memory.fraction, showStats: showEars, side: .left)
+                        .frame(width: earWidth)
+                }
 
                 // Only the notch itself is clickable.
                 Color.clear
@@ -211,7 +217,12 @@ struct CollapsedBar: View {
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onOpen)
 
-                TimerOrEar(timer: timer, showEars: showEars, label: "RAM", value: metrics.memory.fraction, side: .trailing)
+                if earWidth > 0 {
+                    Ears(stores: stores, timer: stores.timer, calendar: stores.calendar, events: stores.events,
+                         devices: stores.devices, keepAwake: stores.keepAwake,
+                         cpu: metrics.cpu, ram: metrics.memory.fraction, showStats: showEars, side: .right)
+                        .frame(width: earWidth)
+                }
             }
             .frame(height: geometry.notchHeight)
 
@@ -263,48 +274,131 @@ struct PulseBar: View {
     }
 }
 
-/// One ear beside the notch. While the focus timer is active the left ear shows the countdown
-/// (and the right ear the phase), even when the CPU / RAM ears are turned off.
-private struct TimerOrEar: View {
+/// What the ears show. Exactly one thing at a time, in priority order:
+/// live event → meeting within 10 min → running timer → CPU / RAM.
+/// Camera / mic / keep-awake show as small indicators and never take the slot.
+enum EarContent: Equatable {
+    case event, meeting, timer, stats, idle
+
+    @MainActor static func current(_ s: AppStores) -> EarContent {
+        if s.events.current != nil { return .event }
+        if s.settings.isVisible(.calendar), s.calendar.soon != nil { return .meeting }
+        if s.timer.isActive { return .timer }
+        if s.settings.showEars { return .stats }
+        return .idle
+    }
+
+    @MainActor static func earWidth(_ s: AppStores) -> CGFloat {
+        let content = current(s)
+        if content == .event { return NotchGeometry.eventEarWidth }
+        let indicators = s.devices.cameraOn || s.devices.micOn || s.keepAwake.isOn
+        return content == .idle && !indicators ? 0 : NotchGeometry.earWidth
+    }
+}
+
+private struct Ears: View {
+    enum Side { case left, right }
+
+    let stores: AppStores
     @ObservedObject var timer: FocusTimer
-    let showEars: Bool
-    let label: String
-    let value: Double
-    let side: HorizontalAlignment
+    @ObservedObject var calendar: CalendarStore
+    @ObservedObject var events: LiveEventsStore
+    @ObservedObject var devices: DeviceInUse
+    @ObservedObject var keepAwake: KeepAwake
+    let cpu: Double
+    let ram: Double
+    let showStats: Bool
+    let side: Side
 
     var body: some View {
-        Group {
-            if timer.isActive {
-                if side == .leading {
-                    Text(timer.display)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(timerColor(timer.phase).opacity(timer.isRunning ? 1 : 0.55))
-                        .minimumScaleFactor(0.7)
-                        .lineLimit(1)
-                } else if showEars {
-                    ear
-                } else {
-                    Image(systemName: timer.phase == .rest ? "cup.and.saucer.fill" : "timer")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(timerColor(timer.phase).opacity(0.8))
+        let content = EarContent.current(stores)
+        ZStack {
+            switch (content, side) {
+            case (.event, _):
+                if let e = events.current { eventEar(e) }
+            case (.meeting, .left):
+                if let m = calendar.soon {
+                    let mins = calendar.minutesUntil(m)
+                    stat(label: "MEET", value: mins == 0 ? "now" : "\(mins)m", color: m.color)
                 }
-            } else if showEars {
-                ear
+            case (.timer, .left):
+                Text(timer.display)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(timerColor(timer.phase).opacity(timer.isRunning ? 1 : 0.55))
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+            case (.stats, .left):
+                stat(label: "CPU", value: Fmt.percent(cpu), color: loadColor(cpu))
+            case (_, .right) where showStats:
+                stat(label: "RAM", value: Fmt.percent(ram), color: loadColor(ram))
+            case (.meeting, .right):
+                glyph("calendar", calendar.soon?.color ?? .white)
+            case (.timer, .right):
+                glyph(timer.phase == .rest ? "cup.and.saucer.fill" : "timer", timerColor(timer.phase))
+            default:
+                EmptyView()
             }
         }
-        .frame(width: NotchGeometry.earWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: side == .left ? .leading : .trailing) {
+            if content != .event { indicators }
+        }
         .allowsHitTesting(false)
     }
 
-    private var ear: some View {
+    /// Camera (green) and mic (orange) dots, like macOS's own privacy colours, plus a keep-awake cup.
+    @ViewBuilder private var indicators: some View {
+        VStack(spacing: 3) {
+            if side == .right {
+                if devices.cameraOn { Circle().fill(Color.green).frame(width: 5, height: 5) }
+                if devices.micOn { Circle().fill(Color.orange).frame(width: 5, height: 5) }
+            } else if keepAwake.isOn {
+                Image(systemName: "cup.and.saucer.fill")
+                    .font(.system(size: 7))
+                    .foregroundStyle(Color(red: 0.13, green: 0.83, blue: 0.93))
+            }
+        }
+        .padding(side == .left ? .leading : .trailing, 3)
+    }
+
+    private func stat(label: String, value: String, color: Color) -> some View {
         VStack(spacing: 0) {
             Text(label)
                 .font(.system(size: 7.5, weight: .bold))
                 .tracking(0.8)
                 .foregroundStyle(Color.white.opacity(0.45))
-            Text(Fmt.percent(value))
+            Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(loadColor(value))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+
+    private func glyph(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color.opacity(0.85))
+    }
+
+    @ViewBuilder private func eventEar(_ e: LiveEvent) -> some View {
+        if side == .left {
+            HStack(spacing: 5) {
+                Image(systemName: e.icon).font(.system(size: 12, weight: .semibold))
+                Text(e.title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundStyle(e.color)
+            .padding(.leading, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(e.detail)
+                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .minimumScaleFactor(0.75)
+                .padding(.trailing, 8)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }
@@ -320,42 +414,51 @@ func timerColor(_ phase: FocusTimer.Phase) -> Color {
 // MARK: - Expanded
 
 struct ExpandedPanel: View {
-    @ObservedObject var metrics: MetricsStore
+    @ObservedObject var state: NotchState
     @ObservedObject var settings: AppSettings
-    let timer: FocusTimer
-    let shelf: ShelfStore
-    let nowPlaying: NowPlayingStore
+    @ObservedObject var metrics: MetricsStore
+    let stores: AppStores
     let geometry: NotchGeometry
     let openSettings: () -> Void
+    let selectSlide: (Int) -> Void
     let collapse: () -> Void
     @Environment(\.notchTheme) private var theme
 
     var body: some View {
-        let rows = stride(from: 0, to: settings.visibleTiles.count, by: 2).map {
-            Array(settings.visibleTiles[$0..<min($0 + 2, settings.visibleTiles.count)])
-        }
+        let slides = PanelLayout.slides(settings, rowLimit: state.rowLimit)
+        let index = min(state.slideIndex, max(slides.count - 1, 0))
+        let columns = PanelLayout.columns(settings)
         VStack(spacing: 0) {
             header
-            VStack(spacing: NotchGeometry.tileSpacing) {
-                if rows.isEmpty {
+            if slides.count > 1 {
+                TabStrip(slides: slides, index: index, select: selectSlide)
+                    .frame(height: PanelLayout.tabStripHeight)
+            }
+            ZStack(alignment: .top) {
+                if slides.isEmpty {
                     Text("All tiles are hidden. Right-click the notch › Settings… to choose some.")
                         .captionStyle()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                ForEach(rows, id: \.self) { row in
-                    HStack(spacing: NotchGeometry.tileSpacing) {
-                        ForEach(row) { tile(for: $0) }
-                    }
-                    .frame(height: NotchGeometry.tileHeight)
+                } else {
+                    // Only the visible slide is built, so off-screen pages cost nothing.
+                    let slide = slides[index]
+                    SlideGrid(tiles: slide.tiles, columns: columns) { tile(for: $0) }
+                        .id(slide.id)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: state.slideForward ? .trailing : .leading).combined(with: .opacity),
+                            removal: .move(edge: state.slideForward ? .leading : .trailing).combined(with: .opacity)))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .clipped()
+            .animation(.spring(response: 0.38, dampingFraction: 0.88), value: index)
             .padding(.horizontal, 14)
-            .padding(.top, 10)
+            .padding(.top, slides.count > 1 ? 4 : 10)
             .padding(.bottom, 16)
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            guard !settings.hiddenTiles.contains(.shelf) else { return false }
-            ShelfStore.loadURLs(from: providers) { shelf.add($0) }
+            guard settings.isVisible(.shelf) else { return false }
+            ShelfStore.loadURLs(from: providers) { stores.shelf.add($0) }
             return true
         }
     }
@@ -369,9 +472,12 @@ struct ExpandedPanel: View {
         case .power: if metrics.battery != nil { batteryTile } else { thermalTile }
         case .disk: diskTile
         case .processes: processTile
-        case .timer: TimerTile(timer: timer, settings: settings)
-        case .nowPlaying: NowPlayingTile(store: nowPlaying)
-        case .shelf: ShelfTile(shelf: shelf)
+        case .timer: TimerTile(timer: stores.timer, settings: settings)
+        case .nowPlaying: NowPlayingTile(store: stores.nowPlaying)
+        case .shelf: ShelfTile(shelf: stores.shelf)
+        case .calendar: CalendarTile(calendar: stores.calendar)
+        case .clipboard: ClipboardTile(clipboard: stores.clipboard)
+        case .toggles: TogglesTile(keepAwake: stores.keepAwake, toggles: stores.toggles)
         }
     }
 
@@ -707,6 +813,7 @@ private struct NowPlayingTile: View {
 // MARK: - File shelf tile
 
 private struct ShelfTile: View {
+    static let maxShown = 4
     @ObservedObject var shelf: ShelfStore
     @Environment(\.notchTheme) private var theme
 
@@ -717,11 +824,15 @@ private struct ShelfTile: View {
                     .captionStyle()
                     .frame(maxHeight: .infinity, alignment: .center)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(shelf.items) { item in
-                            ShelfItemView(item: item) { shelf.remove(item) }
-                        }
+                // No horizontal scroll view here: sideways swipes belong to the carousel.
+                HStack(spacing: 8) {
+                    ForEach(shelf.items.prefix(Self.maxShown)) { item in
+                        ShelfItemView(item: item) { shelf.remove(item) }
+                    }
+                    if shelf.items.count > Self.maxShown {
+                        Text("+\(shelf.items.count - Self.maxShown)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.secondary)
                     }
                 }
             }
@@ -786,6 +897,318 @@ private struct RoundButton: View {
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(theme.track))
                 .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Carousel pieces
+
+/// Page tabs under the header. Click a tab to jump; a page that spilled onto several slides shows dots.
+private struct TabStrip: View {
+    let slides: [Slide]
+    let index: Int
+    let select: (Int) -> Void
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        let current = slides[index]
+        let pages = PanelPage.allCases.filter { p in slides.contains { $0.page == p } }
+        HStack(spacing: 4) {
+            ForEach(pages) { page in
+                let parts = slides.indices.filter { slides[$0].page == page }
+                let active = current.page == page
+                Button {
+                    // Tapping the active page steps through its slides; otherwise jump to its first slide.
+                    if active, parts.count > 1, let pos = parts.firstIndex(of: index) {
+                        select(parts[(pos + 1) % parts.count])
+                    } else if let first = parts.first {
+                        select(first)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(page.title)
+                        if parts.count > 1 {
+                            HStack(spacing: 2) {
+                                ForEach(parts, id: \.self) { i in
+                                    Circle().frame(width: 3.5, height: 3.5).opacity(i == index ? 1 : 0.35)
+                                }
+                            }
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(active ? theme.primary : theme.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(active ? theme.tile : .clear))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Tiles in rows of `columns`; a lone last tile fills its row.
+private struct SlideGrid<TileView: View>: View {
+    let tiles: [TileKind]
+    let columns: Int
+    @ViewBuilder let tile: (TileKind) -> TileView
+
+    var body: some View {
+        let rows = stride(from: 0, to: tiles.count, by: columns).map { Array(tiles[$0..<min($0 + columns, tiles.count)]) }
+        VStack(spacing: NotchGeometry.tileSpacing) {
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: NotchGeometry.tileSpacing) {
+                    ForEach(row) { tile($0) }
+                }
+                .frame(height: NotchGeometry.tileHeight)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+// MARK: - Calendar tile
+
+private struct CalendarTile: View {
+    @ObservedObject var calendar: CalendarStore
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        Tile(title: "Next meeting", systemImage: "calendar") {
+            switch calendar.access {
+            case .unavailable:
+                Text("Calendar needs the installed app (not `swift run`).").captionStyle()
+            case .unknown:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("See your next meeting here, with a Join button.").captionStyle()
+                    SmallButton(title: "Allow Calendar access") { calendar.requestAccessIfNeeded() }
+                }
+            case .denied:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Calendar access is off.").captionStyle()
+                    SmallButton(title: "Open Privacy settings") { calendar.openPrivacySettings() }
+                }
+            case .granted:
+                if let m = calendar.next {
+                    meeting(m)
+                } else {
+                    Text("Nothing else on your calendar today.").captionStyle()
+                        .frame(maxHeight: .infinity, alignment: .center)
+                }
+            }
+        }
+        .onAppear { calendar.requestAccessIfNeeded() }
+    }
+
+    private func meeting(_ m: CalendarStore.Meeting) -> some View {
+        let mins = calendar.minutesUntil(m)
+        let inProgress = m.start <= calendar.now
+        let when = inProgress ? "Now · until \(Self.time.string(from: m.end))"
+            : mins < 60 ? "In \(mins) min · \(Self.time.string(from: m.start))"
+            : Self.time.string(from: m.start) + "–" + Self.time.string(from: m.end)
+        let later = calendar.upcoming.filter { $0.id != m.id && !$0.isAllDay }.count
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 1.5).fill(m.color).frame(width: 3, height: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(m.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.primary)
+                        .lineLimit(1)
+                    Text(when).captionStyle()
+                }
+            }
+            HStack {
+                if m.joinURL != nil {
+                    SmallButton(title: "Join", systemImage: "video.fill", prominent: true) { calendar.join(m) }
+                }
+                Spacer(minLength: 0)
+                if later > 0 { Text("+\(later) later today").captionStyle() }
+            }
+        }
+    }
+
+    private static let time: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = .none
+        return f
+    }()
+}
+
+// MARK: - Clipboard tile
+
+private struct ClipboardTile: View {
+    @ObservedObject var clipboard: ClipboardStore
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        let items = clipboard.pinned + clipboard.recent
+        Tile(title: "Clipboard", systemImage: "doc.on.clipboard") {
+            if items.isEmpty {
+                Text("Copy some text and it appears here. Click to copy it again, pin to keep it.")
+                    .captionStyle()
+                    .frame(maxHeight: .infinity, alignment: .center)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(items) { ClipRow(clip: $0, clipboard: clipboard) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ClipRow: View {
+    let clip: ClipboardStore.Clip
+    let clipboard: ClipboardStore
+    @State private var hovering = false
+    @State private var copied = false
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(clip.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ⏎ "))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(copied ? Color.green : theme.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 2)
+            if hovering || clip.pinned {
+                Button { clipboard.togglePin(clip) } label: {
+                    Image(systemName: clip.pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 9))
+                        .foregroundStyle(clip.pinned ? Color.orange : theme.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(clip.pinned ? "Unpin" : "Pin")
+            }
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
+        .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? theme.tile : .clear))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            clipboard.copy(clip)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { copied = false }
+        }
+        .help("Click to copy")
+    }
+}
+
+// MARK: - Quick toggles tile
+
+private struct TogglesTile: View {
+    @ObservedObject var keepAwake: KeepAwake
+    @ObservedObject var toggles: QuickToggles
+
+    var body: some View {
+        Tile(title: "Quick toggles", systemImage: "switch.2") {
+            HStack(spacing: 6) {
+                // A plain button that pops up a native menu: SwiftUI's Menu can't take a custom face on macOS 13.
+                Button { showAwakeMenu() } label: {
+                    ToggleFace(icon: "cup.and.saucer.fill", label: awakeLabel, on: keepAwake.isOn)
+                }
+                .buttonStyle(.plain)
+                .help("Keep the Mac and display awake")
+
+                Button { toggles.toggleDarkMode() } label: {
+                    ToggleFace(icon: toggles.isDark ? "moon.fill" : "sun.max.fill", label: "Dark", on: toggles.isDark)
+                }
+                .buttonStyle(.plain)
+                .help("Switch light / dark mode")
+
+                Button { toggles.toggleDesktopIcons() } label: {
+                    ToggleFace(icon: "eye.slash", label: "Hide icons", on: toggles.desktopIconsHidden)
+                }
+                .buttonStyle(.plain)
+                .help("Show or hide desktop icons (Finder restarts)")
+
+                Button { toggles.sleepDisplay() } label: {
+                    ToggleFace(icon: "lock.fill", label: "Sleep", on: false)
+                }
+                .buttonStyle(.plain)
+                .help("Turn the display off now. The Mac locks if it asks for a password after sleep.")
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .onAppear { toggles.refresh() }
+    }
+
+    private func showAwakeMenu() {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: @escaping () -> Void) {
+            let item = MenuAction(title: title, action: action)
+            menu.addItem(item.menuItem)
+        }
+        if keepAwake.isOn {
+            add("Turn off") { keepAwake.disable() }
+            menu.addItem(.separator())
+        }
+        add("Keep awake for 30 minutes") { keepAwake.enable(minutes: 30) }
+        add("Keep awake for 1 hour") { keepAwake.enable(minutes: 60) }
+        add("Keep awake for 2 hours") { keepAwake.enable(minutes: 120) }
+        add("Keep awake until I turn it off") { keepAwake.enable(minutes: nil) }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    private var awakeLabel: String {
+        guard keepAwake.isOn else { return "Awake" }
+        guard let until = keepAwake.until else { return "On" }
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f.string(from: until)
+    }
+}
+
+private struct ToggleFace: View {
+    let icon: String
+    let label: String
+    let on: Bool
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(on ? Color.black : theme.primary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(on ? Color(red: 0.13, green: 0.83, blue: 0.93) : theme.track))
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(theme.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct SmallButton: View {
+    let title: String
+    var systemImage: String?
+    var prominent = false
+    let action: () -> Void
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage { Image(systemName: systemImage) }
+                Text(title)
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(prominent ? Color.white : theme.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(prominent ? Color(red: 0.20, green: 0.55, blue: 1.0) : theme.track))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -914,20 +1337,38 @@ func loadColor(_ v: Double) -> Color {
 enum Fmt {
     static func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 
-    static func memory(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
+    private static func bytes(_ n: Int64, _ style: ByteCountFormatter.CountStyle) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = style
+        f.allowsNonnumericFormatting = false     // "0 KB", never "Zero KB"
+        return f.string(fromByteCount: n)
     }
 
-    static func disk(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
+    static func memory(_ b: UInt64) -> String { bytes(Int64(b), .memory) }
 
-    static func rate(_ bytesPerSecond: Double) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s"
-    }
+    static func disk(_ b: Int64) -> String { bytes(b, .file) }
+
+    static func rate(_ bytesPerSecond: Double) -> String { bytes(Int64(bytesPerSecond), .file) + "/s" }
 
     static func duration(minutes: Int) -> String {
         let h = minutes / 60, m = minutes % 60
         return h > 0 ? "\(h)h \(m)m" : "\(m)m"
     }
+}
+
+/// Bridges a closure to an NSMenuItem target/action.
+final class MenuAction: NSObject {
+    let menuItem: NSMenuItem
+    private let action: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        self.action = action
+        menuItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        super.init()
+        menuItem.target = self
+        menuItem.action = #selector(fire)
+        menuItem.representedObject = self      // the item keeps its target alive
+    }
+
+    @objc private func fire() { action() }
 }

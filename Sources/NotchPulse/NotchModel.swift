@@ -8,32 +8,34 @@ struct NotchGeometry {
     var hasHardwareNotch: Bool
 
     static let earWidth: CGFloat = 40       // slim CPU / RAM readouts either side of the notch
+    static let eventEarWidth: CGFloat = 84  // wider while a live event (charging, AirPods...) is shown
     static let expandedWidth: CGFloat = 480
     static let tileHeight: CGFloat = 104
     static let tileSpacing: CGFloat = 8
     static let pulseHeight: CGFloat = 9     // glowing strip shown just below the notch when an alert fires
 
-    /// With ears off, the collapsed shape is exactly the notch, so it is invisible until you click it.
-    func collapsedSize(showEars: Bool) -> CGSize {
-        CGSize(width: notchWidth + (showEars ? 2 * Self.earWidth : 0), height: notchHeight)
+    func collapsedSize(earWidth: CGFloat) -> CGSize {
+        CGSize(width: notchWidth + 2 * earWidth, height: notchHeight)
     }
 
-    static func rows(forTiles count: Int) -> Int { max(1, (count + 1) / 2) }
-
-    func expandedSize(tileCount: Int) -> CGSize {
-        let rows = CGFloat(Self.rows(forTiles: tileCount))
-        let body = rows * Self.tileHeight + (rows - 1) * Self.tileSpacing
-        return CGSize(width: Self.expandedWidth, height: notchHeight + body + 10 + 16)
+    func expandedSize(width: CGFloat, rows: Int, tabs: Bool) -> CGSize {
+        let r = CGFloat(max(rows, 1))
+        let body = r * Self.tileHeight + (r - 1) * Self.tileSpacing
+        return CGSize(width: width, height: notchHeight + (tabs ? PanelLayout.tabStripHeight : 0) + body + 10 + 16)
     }
+
+    /// Which display to use: set from Settings.
+    @MainActor static var screenChoice: ScreenChoice = .builtIn
 
     /// The built-in display with the notch, falling back to the main screen.
-    static func targetScreen() -> NSScreen {
-        NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
+    @MainActor static func targetScreen() -> NSScreen {
+        if screenChoice == .main, let main = NSScreen.screens.first { return main }   // screens[0] holds the menu bar
+        return NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
             ?? NSScreen.main
             ?? NSScreen.screens[0]
     }
 
-    static func current() -> NotchGeometry {
+    @MainActor static func current() -> NotchGeometry {
         let s = targetScreen()
         if s.safeAreaInsets.top > 0,
            let left = s.auxiliaryTopLeftArea,
@@ -63,4 +65,10 @@ final class NotchState: ObservableObject {
     /// Window sizes, kept current by AppDelegate from settings, timer and pulse.
     @Published var collapsedSize: CGSize = .zero
     @Published var expandedSize: CGSize = .zero
+    /// Width of each ear while collapsed (0 = no ears).
+    @Published var earWidth: CGFloat = 0
+    /// Carousel: rows per slide, the visible slide and the direction of the last move (for the slide animation).
+    @Published var rowLimit = PanelLayout.maxRows
+    @Published var slideIndex = 0
+    @Published var slideForward = true
 }
