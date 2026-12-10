@@ -1300,7 +1300,8 @@ private struct WeekStrip: View {
 func agentColor(_ status: CodingAgent.Status) -> Color {
     switch status {
     case .working: return Color(red: 0.13, green: 0.83, blue: 0.93)
-    case .yourTurn: return Color(red: 1.0, green: 0.72, blue: 0.25)
+    case .needsYou: return Color(red: 1.0, green: 0.55, blue: 0.2)
+    case .yourTurn: return Color(red: 0.45, green: 0.65, blue: 1.0)
     case .idle: return Color.white.opacity(0.35)
     }
 }
@@ -1349,7 +1350,7 @@ private struct AgentBadge: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(side == .left ? .leading : .trailing, 4)
-            .help(monitor.agents.map { "\($0.name) · \($0.project)" }.joined(separator: "\n"))
+            .help(monitor.agents.map { "\($0.heading) · \($0.status.label)" }.joined(separator: "\n"))
         }
     }
 }
@@ -1369,6 +1370,12 @@ private struct AgentsTile: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 6) {
                             ForEach(monitor.agents) { row($0, now: context.date) }
+                            if let usage = usageLine { Text(usage)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(theme.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(1)
+                            }
                         }
                     }
                 }
@@ -1377,7 +1384,8 @@ private struct AgentsTile: View {
     }
 
     private func row(_ a: CodingAgent, now: Date) -> some View {
-        let status = a.status == .working ? "Working" : a.status == .yourTurn ? "Your turn" : "Idle"
+        let status = a.status.label
+        let attention = a.status.isNeedsYou || a.status == .yourTurn
         return Button { AgentMonitor.revealTerminal(for: a.pid) } label: {
             HStack(spacing: 8) {
                 AgentIconView(kind: a.kind, size: 18)
@@ -1388,23 +1396,50 @@ private struct AgentsTile: View {
                             .offset(x: 2, y: 2)
                     }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(a.project.isEmpty ? a.name : a.project)
+                    Text(a.heading)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(theme.primary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                    // Only "your turn" is spelled out: it's the one that needs you.
-                    Text(a.status == .yourTurn ? "Your turn · \(a.name)" : "\(a.name) · \(Self.elapsed(from: a.started, to: now))")
-                        .font(.system(size: 9.5, weight: a.status == .yourTurn ? .semibold : .regular))
-                        .foregroundStyle(a.status == .yourTurn ? agentColor(.yourTurn) : theme.secondary)
+                        .truncationMode(.tail)
+                    Text(subtitle(a, now: now))
+                        .font(.system(size: 9.5, weight: attention ? .semibold : .regular))
+                        .foregroundStyle(attention ? agentColor(a.status) : theme.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(status) · show its terminal")
+        .help([status, a.detail].compactMap { $0 }.joined(separator: "\n") + "\nClick to show its terminal")
+    }
+
+    /// "Today: Claude 382M · Codex 29K · Codex limit 52%"
+    private var usageLine: String? {
+        var parts: [String] = []
+        if let c = monitor.todayTokens[.claude], c.total > 0 { parts.append("Claude \(AgentText.tokens(c.total))") }
+        if let c = monitor.todayTokens[.codex], c.total > 0 { parts.append("Codex \(AgentText.tokens(c.total))") }
+        if let l = monitor.codexLimits.max(by: { $0.usedPercent < $1.usedPercent }) {
+            parts.append("Codex limit \(Int(l.usedPercent.rounded()))%")
+        }
+        return parts.isEmpty ? nil : "Today: " + parts.joined(separator: " · ")
+    }
+
+    /// "Needs you · Waiting to run Bash", "Working · Running Bash · 12K today", "Your turn · NotchPulse".
+    private func subtitle(_ a: CodingAgent, now: Date) -> String {
+        var parts = [a.status.label]
+        switch a.status {
+        case .needsYou(let why):
+            // "Claude needs your permission to use Bash" → "Approve Bash"
+            parts.append(why.replacingOccurrences(of: "Claude needs your permission to use ", with: "Approve "))
+        case .working: if let d = a.detail, d.hasPrefix("Running") { parts.append(d) }
+        default: break
+        }
+        if a.heading != a.project, !a.project.isEmpty { parts.append(a.project) }
+        if a.today.total > 0 { parts.append("\(AgentText.tokens(a.today.total)) today") }
+        if parts.count == 1 { parts.append(Self.elapsed(from: a.started, to: now)) }
+        return parts.joined(separator: " · ")
     }
 
     static func elapsed(from start: Date, to now: Date) -> String {

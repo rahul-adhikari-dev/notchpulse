@@ -4,6 +4,14 @@ import ServiceManagement
 import Combine
 
 @main
+struct NotchPulseMain {
+    static func main() {
+        // Claude Code calls `NotchPulse --hook` for agent events: record it and exit, no UI.
+        if CommandLine.arguments.contains("--hook") { AgentHooks.runHookMode() }
+        NotchPulseApp.main()
+    }
+}
+
 struct NotchPulseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
@@ -200,7 +208,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stores.agents.onFinished = { [weak self] agent in
             guard let self, !self.state.isExpanded else { return }
             self.stores.events.show(LiveEvent(icon: "checkmark.circle.fill", title: "Done",
-                                              detail: agent.project.isEmpty ? agent.name : agent.project, color: Color(red: 1.0, green: 0.72, blue: 0.25)))
+                                              detail: agent.heading, color: Color(red: 0.45, green: 0.65, blue: 1.0)))
+        }
+        stores.agents.onNeedsYou = { [weak self] agent in
+            guard let self else { return }
+            if !self.state.isExpanded {
+                self.stores.events.show(LiveEvent(icon: "hand.raised.fill", title: "Needs you",
+                                                  detail: agent.heading, color: Color(red: 1.0, green: 0.55, blue: 0.2)))
+            }
+            // Only worth a banner when you're not already looking at that terminal.
+            if !AgentScanner.terminalIsFrontmost(for: agent.pid) {
+                var why = ""
+                if case .needsYou(let w) = agent.status { why = w }
+                Notifier.post(title: "\(agent.name) needs you · \(agent.project)", body: why)
+            }
         }
         syncAgents()
 
