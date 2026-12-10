@@ -1004,8 +1004,17 @@ private struct CalendarTile: View {
             case .granted:
                 if let m = calendar.next {
                     meeting(m)
+                } else if calendar.calendarCount == 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("No calendars found. Add Google, Outlook or iCloud in System Settings › Internet Accounts.")
+                            .captionStyle()
+                        SmallButton(title: "Internet Accounts") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension")!)
+                        }
+                    }
                 } else {
-                    Text("Nothing else on your calendar today.").captionStyle()
+                    Text("Nothing else today in your \(calendar.calendarCount) calendar\(calendar.calendarCount == 1 ? "" : "s").")
+                        .captionStyle()
                         .frame(maxHeight: .infinity, alignment: .center)
                 }
             }

@@ -65,7 +65,11 @@ EOF
 
 echo "==> Signing ($SIGN_ID)"
 if [ "$SIGN_ID" = "-" ]; then
-  codesign --force --deep --sign - "$APP_DIR"
+  # Ad-hoc builds would otherwise be identified by a hash of this exact build, so macOS would treat every
+  # update as a new app and Calendar / Automation / Bluetooth permissions would silently stop working.
+  # Pinning the requirement to the bundle ID keeps those permissions across updates.
+  codesign --force --deep --sign - \
+    -r="designated => identifier \"$BUNDLE_ID\"" "$APP_DIR"
 else
   # Hardened runtime + secure timestamp are both required for notarization.
   # The Apple Events entitlement lets the hardened runtime send play/pause to Spotify and Music.

@@ -27,6 +27,8 @@ final class CalendarStore: ObservableObject {
     /// The current or next timed meeting within 24 h.
     @Published private(set) var next: Meeting?
     @Published private(set) var now = Date()
+    /// How many calendars macOS shares with us; 0 means no accounts are set up in Calendar.
+    @Published private(set) var calendarCount = 0
 
     private let store = EKEventStore()
     private var wakeTimer: Timer?
@@ -42,7 +44,10 @@ final class CalendarStore: ObservableObject {
             MainActor.assumeIsolated { self?.reload() }
         })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+            MainActor.assumeIsolated {
+                self?.store.refreshSourcesIfNecessary()
+                self?.reload()
+            }
         })
         if access == .granted { reload() }
     }
@@ -59,7 +64,14 @@ final class CalendarStore: ObservableObject {
     func requestAccessIfNeeded() {
         guard canAsk, access == .unknown else { return }
         let done: (Bool) -> Void = { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.refreshAccess(); self?.reload() } }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // A store opened before access was granted keeps returning nothing until it's reset.
+                    self?.store.reset()
+                    self?.refreshAccess()
+                    self?.reload()
+                }
+            }
         }
         if #available(macOS 14.0, *) {
             store.requestFullAccessToEvents { granted, _ in done(granted) }
@@ -94,8 +106,10 @@ final class CalendarStore: ObservableObject {
     }
 
     private func reload() {
+        refreshAccess()
         guard access == .granted else { return }
         now = Date()
+        calendarCount = store.calendars(for: .event).count
         let cal = Calendar.current
         let endOfDay = cal.startOfDay(for: now).addingTimeInterval(86_400)
         let predicate = store.predicateForEvents(withStart: cal.startOfDay(for: now),

@@ -134,9 +134,32 @@ enum AgentIcon {
             ? ["com.anthropic.claudefordesktop", "com.anthropic.claude"]
             : ["com.openai.codex", "com.openai.chat"]
         let url = ids.lazy.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
-        let image = url.map { small(NSWorkspace.shared.icon(forFile: $0.path)) }
+        var image = url.map { small(NSWorkspace.shared.icon(forFile: $0.path)) }
+        if image == nil, kind == .codex { image = codexMark() }
         cache[kind] = image
         return image
+    }
+
+    /// Codex's mark (26 px, black on white), drawn on a white rounded tile so it reads on the black notch.
+    private static let codexPNG = "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAAb1BMVEX///8AAAChoaHg4OAiIiLExMS9vb2AgIAxMTF4eHjd3d3w8PBvb2/4+Pivr6+6urqYmJjn5+cWFhYKCgpfX19AQEDS0tJWVlZ8fHwqKio4ODhmZmalpaVMTEwbGxtsbGyIiIjMzMxGRkaRkZEsLCxXml2+AAABYUlEQVQokW2SiZKCMBBEpyEotxAuF+QQ+P9v3J6Au1rlVJFQPOZId0TO8Je1SQP5EjMwGWD146DNPkiHKOG2QKO6v8EHPN3yCaN381b8lH/INFyePfajWY7+NUHKpGRApalBy6XAw5GC5S9cU3bwO7iutjn6NB7RhkSyK3CvNbuzJFm1S+uyytzC+iwZouknlxRI4NCOfkR44zfPIuRWV3Iiwylygy5mqQGLSGMUBUSxuPpsl6kGpdRQFImH8kD1jKkVH1ce7ybJiL0+kPCvXLXZeWprMicRnkpKpHyIVtcoVAGWSntsFbNiRU47CjBTgHKAMRhP1GIjCvcIFV98g5+LsGCMXEKoST3loA8UqNAxFEU9KSPV2TiHq1pz6JhuOsKysx4oPlyOMrlgSU6/UrZ+maw/jPbf/wF23q402R3NQ/F2a/Kedlp0PusOqD8vW+Incnf3iXN8idJL08drAvkF8ssS1m/CIcsAAAAASUVORK5CYII="
+
+    private static func codexMark() -> NSImage? {
+        guard let data = Data(base64Encoded: codexPNG), let mark = NSImage(data: data) else { return nil }
+        let px = 64
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let tile = NSRect(x: 0, y: 0, width: px, height: px)
+        NSColor.white.setFill()
+        NSBezierPath(roundedRect: tile, xRadius: 14, yRadius: 14).fill()
+        mark.draw(in: tile.insetBy(dx: 9, dy: 9))
+        NSGraphicsContext.restoreGraphicsState()
+        let out = NSImage(size: NSSize(width: 32, height: 32))
+        out.addRepresentation(rep)
+        return out
     }
 
     /// Redraws the multi-size app icon into one 64 px bitmap, so only that stays in memory.

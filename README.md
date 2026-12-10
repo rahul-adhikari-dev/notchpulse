@@ -100,8 +100,8 @@ while the panel is open, and it reacts to macOS events instead of constantly che
 - **Camera / mic dots** show *that* a device is in use. macOS doesn't reveal which app is using it.
 - **AirPods battery** isn't always available, so some devices show just "Connected".
 - **Keep awake** ends when you quit NotchPulse.
-- **Coding agents** use each agent's real icon when its Mac app is installed (Claude, or Codex /
-  ChatGPT); otherwise a terminal icon. *Working* is worked out from what the agent is doing (a running
+- **Coding agents** show Codex's mark, and Claude's icon from the Claude app when it's installed
+  (otherwise a terminal icon). *Working* is worked out from what the agent is doing (a running
   command, or Claude Code keeping the Mac awake mid-task), so it can lag by a few seconds. Hide the tile
   in Settings › Tiles and the check stops entirely.
 - **CPU temperature** and **staying put while you switch desktops** rely on parts of macOS that Apple
