@@ -12,7 +12,7 @@ struct NotchGeometry {
     static let eventEarWidth: CGFloat = 84  // wider while a live event (charging, AirPods...) is shown
     /// Concave curves where the shape meets the menu bar, so it reads as part of the notch.
     static let collapsedShoulder: CGFloat = 6
-    static let expandedShoulder: CGFloat = 12
+    static let expandedShoulder: CGFloat = 8
     static let pulseHeight: CGFloat = 9     // glowing strip shown just below the notch when an alert fires
 
     func collapsedSize(earWidth: CGFloat, agentWidth: CGFloat = 0) -> CGSize {
@@ -22,9 +22,13 @@ struct NotchGeometry {
 
     /// Wide and short: the header shares the notch's own band, then one fixed-height row of columns.
     func expandedSize(width: CGFloat) -> CGSize {
-        CGSize(width: width + 2 * Self.expandedShoulder,
-               height: notchHeight + PanelLayout.topGap + PanelLayout.contentHeight + PanelLayout.bottomPadding)
+        CGSize(width: width,
+               height: notchHeight + 4 + PanelLayout.headerHeight + PanelLayout.topGap
+                   + PanelLayout.contentHeight + PanelLayout.bottomPadding)
     }
+
+    /// Extra width either side of the camera for the part of the open panel that sits in the menu bar.
+    static let stemPadding: CGFloat = 10
 
     /// Which display to use: set from Settings.
     @MainActor static var screenChoice: ScreenChoice = .builtIn

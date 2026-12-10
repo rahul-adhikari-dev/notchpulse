@@ -66,7 +66,9 @@ struct NotchView: View {
         // Concave shoulders blend the shape into the menu bar; none when the closed notch shows nothing.
         let shoulder: CGFloat = state.isExpanded ? NotchGeometry.expandedShoulder
             : (state.collapsedSize.width > g.notchWidth + 1 ? NotchGeometry.collapsedShoulder : 0)
-        let shape = NotchShape(bottomRadius: radius, shoulder: shoulder)
+        let shape = NotchShape(bottomRadius: radius, shoulder: shoulder,
+                               stem: state.isExpanded ? g.notchWidth + 2 * NotchGeometry.stemPadding : 0,
+                               stemHeight: g.notchHeight)
 
         ZStack(alignment: .top) {
             // Collapsed is always black so it melts into the hardware notch.
@@ -78,7 +80,6 @@ struct NotchView: View {
                     state: state, settings: settings, metrics: stores.metrics, stores: stores,
                     geometry: g, openSettings: openSettings, selectSlide: selectSlide
                 ) { setExpanded(false) }
-                .padding(.horizontal, shoulder)
                 // The shape grows first, then the content settles in.
                 .transition(.asymmetric(
                     insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
@@ -126,21 +127,43 @@ struct NotchView: View {
 struct NotchShape: Shape {
     var bottomRadius: CGFloat
     var shoulder: CGFloat = 0
+    /// Open panel: only this much width (the notch) sits in the menu bar; the panel widens below it,
+    /// so the app menus and status items either side stay visible. 0 = the whole top edge.
+    var stem: CGFloat = 0
+    var stemHeight: CGFloat = 0
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(bottomRadius, shoulder) }
-        set { bottomRadius = newValue.first; shoulder = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(bottomRadius, shoulder), stem) }
+        set { bottomRadius = newValue.first.first; shoulder = newValue.first.second; stem = newValue.second }
     }
 
     func path(in rect: CGRect) -> Path {
         let s = min(shoulder, rect.width / 4, rect.height / 2)
-        let left = rect.minX + s, right = rect.maxX - s
-        let r = min(bottomRadius, (rect.height - s) / 2, (right - left) / 2)
+        let flare: CGFloat = 12, corner: CGFloat = 16
+        let half = stem / 2
+        let useStem = stem > 0 && stemHeight > 0 && rect.midX + half + s + flare + corner < rect.maxX
+        let left = useStem ? rect.minX : rect.minX + s
+        let right = useStem ? rect.maxX : rect.maxX - s
+        let top = useStem ? rect.minY + stemHeight : rect.minY + s
+        let r = min(bottomRadius, (rect.maxY - top) / 2, (right - left) / 2)
         var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        if s > 0 {
-            p.addQuadCurve(to: CGPoint(x: right, y: rect.minY + s), control: CGPoint(x: right, y: rect.minY))
+
+        if useStem {
+            let sl = rect.midX - half, sr = rect.midX + half
+            p.move(to: CGPoint(x: sl - s, y: rect.minY))
+            p.addLine(to: CGPoint(x: sr + s, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: sr, y: rect.minY + s), control: CGPoint(x: sr, y: rect.minY))
+            p.addLine(to: CGPoint(x: sr, y: top - flare))
+            // Concave flare out under the menu bar, then the panel's own rounded top corner.
+            p.addQuadCurve(to: CGPoint(x: sr + flare, y: top), control: CGPoint(x: sr, y: top))
+            p.addLine(to: CGPoint(x: right - corner, y: top))
+            p.addQuadCurve(to: CGPoint(x: right, y: top + corner), control: CGPoint(x: right, y: top))
+        } else {
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            if s > 0 {
+                p.addQuadCurve(to: CGPoint(x: right, y: top), control: CGPoint(x: right, y: rect.minY))
+            }
         }
         p.addLine(to: CGPoint(x: right, y: rect.maxY - r))
         p.addArc(center: CGPoint(x: right - r, y: rect.maxY - r), radius: r,
@@ -148,9 +171,19 @@ struct NotchShape: Shape {
         p.addLine(to: CGPoint(x: left + r, y: rect.maxY))
         p.addArc(center: CGPoint(x: left + r, y: rect.maxY - r), radius: r,
                  startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
-        p.addLine(to: CGPoint(x: left, y: rect.minY + s))
-        if s > 0 {
-            p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY), control: CGPoint(x: left, y: rect.minY))
+        if useStem {
+            let sl = rect.midX - half
+            p.addLine(to: CGPoint(x: left, y: top + corner))
+            p.addQuadCurve(to: CGPoint(x: left + corner, y: top), control: CGPoint(x: left, y: top))
+            p.addLine(to: CGPoint(x: sl - flare, y: top))
+            p.addQuadCurve(to: CGPoint(x: sl, y: top - flare), control: CGPoint(x: sl, y: top))
+            p.addLine(to: CGPoint(x: sl, y: rect.minY + s))
+            p.addQuadCurve(to: CGPoint(x: sl - s, y: rect.minY), control: CGPoint(x: sl, y: rect.minY))
+        } else {
+            p.addLine(to: CGPoint(x: left, y: top))
+            if s > 0 {
+                p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY), control: CGPoint(x: left, y: rect.minY))
+            }
         }
         p.closeSubpath()
         return p
@@ -456,6 +489,8 @@ struct ExpandedPanel: View {
         let slides = PanelLayout.slides(settings)
         let index = min(state.slideIndex, max(slides.count - 1, 0))
         VStack(spacing: 0) {
+            // The menu bar band holds only the notch; everything starts below it.
+            Color.clear.frame(height: geometry.notchHeight)
             header(slides: slides, index: index)
             ZStack(alignment: .top) {
                 if slides.isEmpty {
@@ -505,7 +540,7 @@ struct ExpandedPanel: View {
         }
     }
 
-    // MARK: header: it shares the notch's own band, either side of the camera
+    // MARK: header: the first row under the menu bar
 
     private func header(slides: [Slide], index: Int) -> some View {
         HStack(spacing: 0) {
@@ -521,8 +556,6 @@ struct ExpandedPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 18)
-
-            Color.clear.frame(width: geometry.notchWidth)
 
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
@@ -549,7 +582,8 @@ struct ExpandedPanel: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 12)
         }
-        .frame(height: geometry.notchHeight)
+        .frame(height: PanelLayout.headerHeight)
+        .padding(.top, 4)
     }
 
     // MARK: lead tile

@@ -400,11 +400,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return e
         }) { panelMonitors.append(m) }
+        // The menu bar either side of the notch stays usable: clicks there go to the app's menus.
+        let track: (NSEvent) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMenuBarPassThrough() }
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: track) { panelMonitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { e in track(e); return e }) {
+            panelMonitors.append(m)
+        }
     }
 
     private func removePanelMonitors() {
         panelMonitors.forEach(NSEvent.removeMonitor)
         panelMonitors.removeAll()
+        panel?.ignoresMouseEvents = false
+        inMenuBarSide = false
+    }
+
+    private var inMenuBarSide = false
+
+    /// True when the pointer is in the menu bar but beside the notch, where the open panel is see-through.
+    private func pointerInMenuBarSide() -> Bool {
+        guard let panel, state.isExpanded else { return false }
+        let p = NSEvent.mouseLocation
+        let f = panel.frame
+        let g = state.geometry
+        let stemHalf = g.notchWidth / 2 + NotchGeometry.stemPadding + NotchGeometry.expandedShoulder
+        return f.contains(p) && p.y > f.maxY - g.notchHeight && abs(p.x - f.midX) > stemHalf
+    }
+
+    private func updateMenuBarPassThrough() {
+        let side = pointerInMenuBarSide()
+        guard side != inMenuBarSide else { return }
+        inMenuBarSide = side
+        panel?.ignoresMouseEvents = side
+        if side { pointerExited() } else { pointerEntered() }
     }
 
     private func applyFrame(expanded: Bool) {
