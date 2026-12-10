@@ -14,16 +14,18 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="800" alt="NotchPulse: the notch shows CPU and RAM, then opens into a panel">
+  <img src="docs/demo.gif" width="760" alt="NotchPulse: the closed notch shows CPU and RAM, then opens into a wide panel with System, Today and Tools pages">
 </p>
 
 <p align="center">
-  <img src="docs/notch-closed.png" width="303" alt="Closed notch with a coding agent icon, CPU, RAM and the session count">
+  <img src="docs/notch-closed.png" width="327" alt="Closed notch with a coding agent icon, CPU, RAM and the session count">
 </p>
 
-| System | Today | Tools |
-|:---:|:---:|:---:|
-| <img src="docs/page-system.png" width="270" alt="System page"> | <img src="docs/page-today.png" width="270" alt="Today page"> | <img src="docs/page-tools.png" width="270" alt="Tools page"> |
+<p align="center">
+  <img src="docs/page-system.png" width="664" alt="System page: CPU with a graph, memory, network, battery and disk meters, top processes"><br>
+  <img src="docs/page-today.png" width="664" alt="Today page: week strip and next meeting, Pomodoro timer, clipboard history"><br>
+  <img src="docs/page-tools.png" width="664" alt="Tools page: now playing, file shelf, quick toggles, coding agents">
+</p>
 
 A tiny Mac app that lives in the notch. It shows live CPU and memory
 in the "ears" either side of the notch; **hover over it (or click)** and it opens a panel with three
@@ -75,7 +77,7 @@ above 90% for a minute, the battery drops to 20%, or the disk has less than 10 G
 
 **Settings** (right-click the notch › Settings…, or the gear in the panel):
 - **General:** hover to open and its delay, refresh rate, °C / °F and Pomodoro lengths.
-- **Appearance:** which display to use, panel width, three tiles per row, and which live events to show.
+- **Appearance:** which display to use, panel width (Compact, Regular or Wide), and which live events to show.
 - **Tiles:** which tiles show, which page each one is on, and their order.
 - **Alerts:** the alert thresholds.
 
