@@ -90,7 +90,6 @@ final class AppSettings: ObservableObject {
         didSet { d.set(Dictionary(uniqueKeysWithValues: tilePages.map { ($0.key.rawValue, $0.value.rawValue) }), forKey: "tilePages") }
     }
     @Published var panelWidth: PanelWidth { didSet { d.set(panelWidth.rawValue, forKey: "panelWidth") } }
-    @Published var threePerRow: Bool { didSet { d.set(threePerRow, forKey: "threePerRow") } }
     @Published var screenChoice: ScreenChoice { didSet { d.set(screenChoice.rawValue, forKey: "screenChoice") } }
     @Published var lastSlide: String { didSet { d.set(lastSlide, forKey: "lastSlide") } }
 
@@ -134,7 +133,6 @@ final class AppSettings: ObservableObject {
         }
         tilePages = pages
         panelWidth = PanelWidth(rawValue: d.string(forKey: "panelWidth") ?? "") ?? .regular
-        threePerRow = bool("threePerRow", false)
         screenChoice = ScreenChoice(rawValue: d.string(forKey: "screenChoice") ?? "") ?? .builtIn
         lastSlide = d.string(forKey: "lastSlide") ?? ""
 

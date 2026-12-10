@@ -12,6 +12,13 @@ enum PanelPage: String, CaseIterable, Identifiable, Codable {
         case .tools: return "Tools"
         }
     }
+    var systemImage: String {
+        switch self {
+        case .system: return "speedometer"
+        case .today: return "calendar"
+        case .tools: return "square.grid.2x2"
+        }
+    }
 }
 
 enum PanelWidth: String, CaseIterable, Identifiable {
@@ -19,9 +26,9 @@ enum PanelWidth: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var points: CGFloat {
         switch self {
-        case .compact: return 420
-        case .regular: return 480
-        case .wide: return 560
+        case .compact: return 560
+        case .regular: return 640
+        case .wide: return 740
         }
     }
     var title: String { rawValue.capitalized }
@@ -33,52 +40,81 @@ enum ScreenChoice: String, CaseIterable, Identifiable {
     var title: String { self == .builtIn ? "Built-in display (with the notch)" : "Main display (the one with the menu bar)" }
 }
 
-/// One screenful of the carousel: up to `rows × columns` tiles from a single page.
-/// A page with more tiles than fit spills onto further slides instead of making the panel taller.
+/// How a tile wants to be laid out in the open panel.
+enum TileClass {
+    /// The page's lead: a wide column with a large value (CPU, now playing, today).
+    case hero
+    /// A full-height list (top processes, coding agents, clipboard).
+    case list
+    /// A compact row; up to `PanelLayout.maxMeterRows` share one column.
+    case meter
+}
+
+extension TileKind {
+    var tileClass: TileClass {
+        switch self {
+        case .cpu, .nowPlaying, .calendar: return .hero
+        case .processes, .agents, .clipboard: return .list
+        case .memory, .network, .power, .disk, .timer, .shelf, .toggles: return .meter
+        }
+    }
+}
+
+/// One column of a slide.
+struct PanelColumn: Hashable {
+    let kind: TileClass
+    var tiles: [TileKind]
+
+    /// Relative width: the lead column gets a little more room.
+    var weight: CGFloat { kind == .hero ? 1.3 : 1 }
+}
+
+/// One screenful of the carousel: up to `maxColumns` columns from a single page.
+/// A page with more than fits spills onto further slides instead of making the panel bigger.
 struct Slide: Identifiable, Equatable {
     let page: PanelPage
     let part: Int          // 0 for the first slide of a page
-    let tiles: [TileKind]
+    let columns: [PanelColumn]
+    var tiles: [TileKind] { columns.flatMap(\.tiles) }
     var id: String { "\(page.rawValue)-\(part)" }
 }
 
 @MainActor
 enum PanelLayout {
-    nonisolated static let maxRows = 3
-    nonisolated static let tabStripHeight: CGFloat = 26
+    nonisolated static let maxMeterRows = 4
+    /// Height of the tile area. Fixed, so switching pages never makes the panel jump.
+    nonisolated static let contentHeight: CGFloat = 176
+    nonisolated static let topGap: CGFloat = 6
+    nonisolated static let bottomPadding: CGFloat = 16
 
-    static func columns(_ settings: AppSettings) -> Int {
-        settings.panelWidth == .wide && settings.threePerRow ? 3 : 2
+    static func maxColumns(_ settings: AppSettings) -> Int {
+        settings.panelWidth == .compact ? 2 : 3
     }
 
-    /// Rows that fit on the target screen, never more than `maxRows`.
-    static func rowsThatFit(screen: NSScreen, notchHeight: CGFloat) -> Int {
-        let chrome = notchHeight + tabStripHeight + 10 + 16
-        let usable = screen.frame.height * 0.8 - chrome
-        let perRow = NotchGeometry.tileHeight + NotchGeometry.tileSpacing
-        return max(1, min(maxRows, Int((usable + NotchGeometry.tileSpacing) / perRow)))
-    }
-
-    static func slides(_ settings: AppSettings, rowLimit: Int) -> [Slide] {
-        let perSlide = max(1, rowLimit * columns(settings))
+    static func slides(_ settings: AppSettings) -> [Slide] {
+        let maxColumns = maxColumns(settings)
         var out: [Slide] = []
         for page in PanelPage.allCases {
             let tiles = settings.visibleTiles.filter { settings.page(of: $0) == page }
-            guard !tiles.isEmpty else { continue }
+            var columns: [PanelColumn] = []
             var part = 0
-            var i = 0
-            while i < tiles.count {
-                out.append(Slide(page: page, part: part, tiles: Array(tiles[i..<min(i + perSlide, tiles.count)])))
-                i += perSlide
+            func flush() {
+                out.append(Slide(page: page, part: part, columns: columns))
                 part += 1
+                columns = []
             }
+            for tile in tiles {
+                // Meters stack into the column before them while it has room.
+                if tile.tileClass == .meter, let last = columns.last, last.kind == .meter,
+                   last.tiles.count < maxMeterRows {
+                    columns[columns.count - 1].tiles.append(tile)
+                    continue
+                }
+                if columns.count == maxColumns { flush() }
+                columns.append(PanelColumn(kind: tile.tileClass, tiles: [tile]))
+            }
+            if !columns.isEmpty { flush() }
         }
         return out
-    }
-
-    /// Rows the panel needs: the fullest slide, so every slide has the same height.
-    static func rowsNeeded(_ slides: [Slide], columns: Int) -> Int {
-        let most = slides.map(\.tiles.count).max() ?? 0
-        return max(1, (most + columns - 1) / columns)
     }
 }

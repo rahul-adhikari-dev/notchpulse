@@ -7,22 +7,23 @@ struct NotchGeometry {
     var notchHeight: CGFloat
     var hasHardwareNotch: Bool
 
-    static let earWidth: CGFloat = 40       // slim CPU / RAM readouts either side of the notch
+    static let earWidth: CGFloat = 46       // slim CPU / RAM readouts either side of the notch
     static let agentWidth: CGFloat = 22     // coding-agent icon (left) and count (right), outside the ears
     static let eventEarWidth: CGFloat = 84  // wider while a live event (charging, AirPods...) is shown
-    static let expandedWidth: CGFloat = 480
-    static let tileHeight: CGFloat = 104
-    static let tileSpacing: CGFloat = 8
+    /// Concave curves where the shape meets the menu bar, so it reads as part of the notch.
+    static let collapsedShoulder: CGFloat = 6
+    static let expandedShoulder: CGFloat = 12
     static let pulseHeight: CGFloat = 9     // glowing strip shown just below the notch when an alert fires
 
     func collapsedSize(earWidth: CGFloat, agentWidth: CGFloat = 0) -> CGSize {
-        CGSize(width: notchWidth + 2 * (earWidth + agentWidth), height: notchHeight)
+        let shoulders = earWidth + agentWidth > 0 ? 2 * Self.collapsedShoulder : 0
+        return CGSize(width: notchWidth + 2 * (earWidth + agentWidth) + shoulders, height: notchHeight)
     }
 
-    func expandedSize(width: CGFloat, rows: Int, tabs: Bool) -> CGSize {
-        let r = CGFloat(max(rows, 1))
-        let body = r * Self.tileHeight + (r - 1) * Self.tileSpacing
-        return CGSize(width: width, height: notchHeight + (tabs ? PanelLayout.tabStripHeight : 0) + body + 10 + 16)
+    /// Wide and short: the header shares the notch's own band, then one fixed-height row of columns.
+    func expandedSize(width: CGFloat) -> CGSize {
+        CGSize(width: width + 2 * Self.expandedShoulder,
+               height: notchHeight + PanelLayout.topGap + PanelLayout.contentHeight + PanelLayout.bottomPadding)
     }
 
     /// Which display to use: set from Settings.
@@ -69,8 +70,7 @@ final class NotchState: ObservableObject {
     /// Width of each ear while collapsed (0 = no ears).
     @Published var earWidth: CGFloat = 0
     @Published var agentWidth: CGFloat = 0
-    /// Carousel: rows per slide, the visible slide and the direction of the last move (for the slide animation).
-    @Published var rowLimit = PanelLayout.maxRows
+    /// Carousel: the visible slide and the direction of the last move (for the slide animation).
     @Published var slideIndex = 0
     @Published var slideForward = true
 }

@@ -233,7 +233,7 @@ enum DiskSampler {
 
 enum ProcessSampler {
     /// Top CPU consumers via `ps`. Runs a short-lived child process, so call off the main thread.
-    static func topByCPU(limit: Int = 3) -> [ProcessUsage] {
+    static func topByCPU(limit: Int = 5) -> [ProcessUsage] {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/ps")
         p.arguments = ["-A", "-c", "-r", "-o", "pid=,pcpu=,comm="]

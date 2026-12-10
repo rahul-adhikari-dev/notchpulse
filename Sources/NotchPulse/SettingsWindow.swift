@@ -138,9 +138,7 @@ struct SettingsView: View {
                 Picker("Width", selection: $settings.panelWidth) {
                     ForEach(PanelWidth.allCases) { Text("\($0.title) (\(Int($0.points)) pt)").tag($0) }
                 }
-                Toggle("Three tiles per row", isOn: $settings.threePerRow)
-                    .disabled(settings.panelWidth != .wide)
-                Text("The panel is at most 3 rows tall, and shorter on small screens. Three per row needs the Wide size.")
+                Text("The panel is wide and short: a lead column, then lists and compact meters. A page with more tiles than fit continues on the next slide.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

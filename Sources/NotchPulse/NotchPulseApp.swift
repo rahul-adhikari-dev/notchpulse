@@ -166,7 +166,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.$tileOrder.dropFirst().sink { _ in resize() }.store(in: &cancellables)
         settings.$tilePages.dropFirst().sink { _ in resize() }.store(in: &cancellables)
         settings.$panelWidth.dropFirst().sink { _ in resize() }.store(in: &cancellables)
-        settings.$threePerRow.dropFirst().sink { _ in resize() }.store(in: &cancellables)
         settings.$hiddenTiles.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -227,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.isVisible(.agents) { stores.agents.start() } else { stores.agents.stop() }
     }
 
-    private func currentSlides() -> [Slide] { PanelLayout.slides(settings, rowLimit: state.rowLimit) }
+    private func currentSlides() -> [Slide] { PanelLayout.slides(settings) }
 
     private func recomputeSizes() {
         let g = state.geometry
@@ -239,12 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.pulse != nil { collapsed.height += NotchGeometry.pulseHeight }
         if state.collapsedSize != collapsed { state.collapsedSize = collapsed }
 
-        // Same height as before or smaller: at most 3 rows, fewer if the screen is short or no page needs 3.
-        let limit = PanelLayout.rowsThatFit(screen: NotchGeometry.targetScreen(), notchHeight: g.notchHeight)
-        if state.rowLimit != limit { state.rowLimit = limit }
-        let slides = PanelLayout.slides(settings, rowLimit: limit)
-        let rows = PanelLayout.rowsNeeded(slides, columns: PanelLayout.columns(settings))
-        let expanded = g.expandedSize(width: settings.panelWidth.points, rows: rows, tabs: slides.count > 1)
+        // Fixed height whatever the page holds; extra tiles spill onto further slides.
+        let slides = PanelLayout.slides(settings)
+        let expanded = g.expandedSize(width: settings.panelWidth.points)
         if state.expandedSize != expanded { state.expandedSize = expanded }
         if state.slideIndex >= slides.count { state.slideIndex = max(slides.count - 1, 0) }
     }
