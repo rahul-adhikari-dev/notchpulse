@@ -15,6 +15,7 @@ final class AppStores {
     let keepAwake = KeepAwake()
     let toggles = QuickToggles()
     let devices = DeviceInUse()
+    let agents = AgentMonitor()
     let events: LiveEventsStore
 
     init(settings: AppSettings, onTimerFinished: @escaping (FocusTimer.Phase) -> Void) {

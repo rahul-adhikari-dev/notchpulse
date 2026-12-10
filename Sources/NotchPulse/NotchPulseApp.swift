@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.stores.clipboard.setEnabled(self.settings.isVisible(.clipboard))
+                self.syncAgents()
                 self.recomputeSizesAndFrame()
             }
         }.store(in: &cancellables)
@@ -196,6 +197,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stores.devices.$cameraOn.dropFirst().sink { _ in resize() }.store(in: &cancellables)
         stores.devices.$micOn.dropFirst().sink { _ in resize() }.store(in: &cancellables)
         stores.keepAwake.$isOn.dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        stores.agents.$agents.map(\.isEmpty).removeDuplicates().dropFirst().sink { _ in resize() }.store(in: &cancellables)
+        stores.agents.onFinished = { [weak self] agent in
+            guard let self, !self.state.isExpanded else { return }
+            self.stores.events.show(LiveEvent(icon: "checkmark.circle.fill", title: "Done",
+                                              detail: agent.project.isEmpty ? agent.name : agent.project, color: Color(red: 1.0, green: 0.72, blue: 0.25)))
+        }
+        syncAgents()
 
         // A file dragged over the closed notch opens the panel on the shelf's page.
         state.$isDropTargeted.removeDuplicates().sink { [weak self] targeted in
@@ -214,13 +222,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let panel, !UserDefaults.standard.bool(forKey: "disableSpaceLock") { spaceLock.pin(panel) }
     }
 
+    /// The agent scan runs only while its tile is shown.
+    private func syncAgents() {
+        if settings.isVisible(.agents) { stores.agents.start() } else { stores.agents.stop() }
+    }
+
     private func currentSlides() -> [Slide] { PanelLayout.slides(settings, rowLimit: state.rowLimit) }
 
     private func recomputeSizes() {
         let g = state.geometry
         let ear = EarContent.earWidth(stores)
         if state.earWidth != ear { state.earWidth = ear }
-        var collapsed = g.collapsedSize(earWidth: ear)
+        let agentWidth = stores.agents.agents.isEmpty ? 0 : NotchGeometry.agentWidth
+        if state.agentWidth != agentWidth { state.agentWidth = agentWidth }
+        var collapsed = g.collapsedSize(earWidth: ear, agentWidth: agentWidth)
         if state.pulse != nil { collapsed.height += NotchGeometry.pulseHeight }
         if state.collapsedSize != collapsed { state.collapsedSize = collapsed }
 

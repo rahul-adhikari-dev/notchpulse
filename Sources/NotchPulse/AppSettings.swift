@@ -2,13 +2,13 @@ import Foundation
 import SwiftUI
 
 enum TileKind: String, CaseIterable, Identifiable, Codable {
-    case cpu, memory, network, power, disk, processes, calendar, timer, clipboard, nowPlaying, shelf, toggles
+    case cpu, memory, network, power, disk, processes, calendar, timer, clipboard, nowPlaying, shelf, toggles, agents
 
     var defaultPage: PanelPage {
         switch self {
         case .cpu, .memory, .network, .power, .disk, .processes: return .system
         case .calendar, .timer, .clipboard: return .today
-        case .nowPlaying, .shelf, .toggles: return .tools
+        case .nowPlaying, .shelf, .toggles, .agents: return .tools
         }
     }
 
@@ -28,6 +28,7 @@ enum TileKind: String, CaseIterable, Identifiable, Codable {
         case .calendar: return "Next meeting"
         case .clipboard: return "Clipboard history"
         case .toggles: return "Quick toggles"
+        case .agents: return "Coding agents"
         }
     }
 
@@ -45,6 +46,7 @@ enum TileKind: String, CaseIterable, Identifiable, Codable {
         case .calendar: return "calendar"
         case .clipboard: return "doc.on.clipboard"
         case .toggles: return "switch.2"
+        case .agents: return "terminal"
         }
     }
 }

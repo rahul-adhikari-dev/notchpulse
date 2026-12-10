@@ -8,14 +8,15 @@ struct NotchGeometry {
     var hasHardwareNotch: Bool
 
     static let earWidth: CGFloat = 40       // slim CPU / RAM readouts either side of the notch
+    static let agentWidth: CGFloat = 22     // coding-agent icon (left) and count (right), outside the ears
     static let eventEarWidth: CGFloat = 84  // wider while a live event (charging, AirPods...) is shown
     static let expandedWidth: CGFloat = 480
     static let tileHeight: CGFloat = 104
     static let tileSpacing: CGFloat = 8
     static let pulseHeight: CGFloat = 9     // glowing strip shown just below the notch when an alert fires
 
-    func collapsedSize(earWidth: CGFloat) -> CGSize {
-        CGSize(width: notchWidth + 2 * earWidth, height: notchHeight)
+    func collapsedSize(earWidth: CGFloat, agentWidth: CGFloat = 0) -> CGSize {
+        CGSize(width: notchWidth + 2 * (earWidth + agentWidth), height: notchHeight)
     }
 
     func expandedSize(width: CGFloat, rows: Int, tabs: Bool) -> CGSize {
@@ -67,6 +68,7 @@ final class NotchState: ObservableObject {
     @Published var expandedSize: CGSize = .zero
     /// Width of each ear while collapsed (0 = no ears).
     @Published var earWidth: CGFloat = 0
+    @Published var agentWidth: CGFloat = 0
     /// Carousel: rows per slide, the visible slide and the direction of the last move (for the slide animation).
     @Published var rowLimit = PanelLayout.maxRows
     @Published var slideIndex = 0

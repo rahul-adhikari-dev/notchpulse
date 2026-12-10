@@ -83,6 +83,7 @@ struct NotchView: View {
                     metrics: stores.metrics,
                     geometry: g,
                     earWidth: state.earWidth,
+                    agentWidth: state.agentWidth,
                     showEars: settings.showEars,
                     pulse: state.pulse,
                     acceptsDrops: settings.isVisible(.shelf),
@@ -98,6 +99,7 @@ struct NotchView: View {
         .clipShape(NotchShape(bottomRadius: radius))
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: state.isExpanded)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: state.earWidth)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: state.agentWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contextMenu {
             Button((settings.showEars ? "✓ " : "") + "Show CPU & RAM beside notch") { settings.showEars.toggle() }
@@ -194,6 +196,7 @@ struct CollapsedBar: View {
     @ObservedObject var metrics: MetricsStore
     let geometry: NotchGeometry
     let earWidth: CGFloat
+    let agentWidth: CGFloat
     let showEars: Bool
     let pulse: Color?
     let acceptsDrops: Bool
@@ -204,6 +207,9 @@ struct CollapsedBar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
+                if agentWidth > 0 {
+                    AgentBadge(monitor: stores.agents, side: .left).frame(width: agentWidth)
+                }
                 if earWidth > 0 {
                     Ears(stores: stores, timer: stores.timer, calendar: stores.calendar, events: stores.events,
                          devices: stores.devices, keepAwake: stores.keepAwake,
@@ -222,6 +228,9 @@ struct CollapsedBar: View {
                          devices: stores.devices, keepAwake: stores.keepAwake,
                          cpu: metrics.cpu, ram: metrics.memory.fraction, showStats: showEars, side: .right)
                         .frame(width: earWidth)
+                }
+                if agentWidth > 0 {
+                    AgentBadge(monitor: stores.agents, side: .right).frame(width: agentWidth)
                 }
             }
             .frame(height: geometry.notchHeight)
@@ -478,6 +487,7 @@ struct ExpandedPanel: View {
         case .calendar: CalendarTile(calendar: stores.calendar)
         case .clipboard: ClipboardTile(clipboard: stores.clipboard)
         case .toggles: TogglesTile(keepAwake: stores.keepAwake, toggles: stores.toggles)
+        case .agents: AgentsTile(monitor: stores.agents)
         }
     }
 
@@ -1037,6 +1047,122 @@ private struct CalendarTile: View {
         f.dateStyle = .none
         return f
     }()
+}
+
+// MARK: - Coding agents
+
+/// Colour for an agent's state: teal while it works, amber when it's your turn.
+func agentColor(_ status: CodingAgent.Status) -> Color {
+    switch status {
+    case .working: return Color(red: 0.13, green: 0.83, blue: 0.93)
+    case .yourTurn: return Color(red: 1.0, green: 0.72, blue: 0.25)
+    case .idle: return Color.white.opacity(0.35)
+    }
+}
+
+/// The agent's real app icon when its Mac app is installed, otherwise a terminal symbol.
+struct AgentIconView: View {
+    let kind: CodingAgent.Kind
+    let size: CGFloat
+
+    var body: some View {
+        if let image = AgentIcon.image(for: kind) {
+            Image(nsImage: image).resizable().interpolation(.high).frame(width: size, height: size)
+        } else {
+            Image(systemName: "terminal.fill")
+                .font(.system(size: size * 0.62, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+/// Beside the closed notch: the busiest agent's icon on the left, how many are running on the right.
+/// Static on purpose (no looping animation), so it costs nothing between scans.
+private struct AgentBadge: View {
+    @ObservedObject var monitor: AgentMonitor
+    let side: Ears.Side
+
+    var body: some View {
+        if let top = monitor.agents.first {
+            Group {
+                if side == .left {
+                    AgentIconView(kind: top.kind, size: 14)
+                        .overlay(alignment: .bottomTrailing) {
+                            if top.status != .idle {
+                                Circle().fill(agentColor(top.status))
+                                    .frame(width: 6, height: 6)
+                                    .overlay(Circle().stroke(Color.black, lineWidth: 1.2))
+                                    .offset(x: 2, y: 2)
+                            }
+                        }
+                } else {
+                    Text("\(monitor.agents.count)")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(agentColor(top.status))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(side == .left ? .leading : .trailing, 4)
+            .help(monitor.agents.map { "\($0.name) · \($0.project)" }.joined(separator: "\n"))
+        }
+    }
+}
+
+private struct AgentsTile: View {
+    @ObservedObject var monitor: AgentMonitor
+    @Environment(\.notchTheme) private var theme
+
+    var body: some View {
+        Tile(title: "Coding agents", systemImage: "terminal") {
+            if monitor.agents.isEmpty {
+                Text("Start Claude Code or Codex in a terminal and it shows up here.").captionStyle()
+            } else {
+                // Elapsed times refresh once a minute, and only while the panel is open.
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 6) {
+                            ForEach(monitor.agents) { row($0, now: context.date) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ a: CodingAgent, now: Date) -> some View {
+        Button { AgentMonitor.revealTerminal(for: a.pid) } label: {
+            HStack(spacing: 8) {
+                AgentIconView(kind: a.kind, size: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(a.project.isEmpty ? a.name : a.project)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(a.name) · \(Self.elapsed(from: a.started, to: now))")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(theme.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(a.status == .working ? "Working" : a.status == .yourTurn ? "Your turn" : "Idle")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(agentColor(a.status))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show its terminal")
+    }
+
+    static func elapsed(from start: Date, to now: Date) -> String {
+        let m = max(0, Int(now.timeIntervalSince(start) / 60))
+        if m < 1 { return "just started" }
+        if m < 60 { return "\(m)m" }
+        let h = m / 60
+        return h < 24 ? "\(h)h \(m % 60)m" : "\(h / 24)d"
+    }
 }
 
 // MARK: - Clipboard tile
