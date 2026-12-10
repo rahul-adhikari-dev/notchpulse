@@ -1158,7 +1158,7 @@ private struct AgentsTile: View {
 
     static func elapsed(from start: Date, to now: Date) -> String {
         let m = max(0, Int(now.timeIntervalSince(start) / 60))
-        if m < 1 { return "just started" }
+        if m < 1 { return "now" }
         if m < 60 { return "\(m)m" }
         let h = m / 60
         return h < 24 ? "\(h)h \(m % 60)m" : "\(h / 24)d"
@@ -1236,7 +1236,7 @@ private struct TogglesTile: View {
 
     var body: some View {
         Tile(title: "Quick toggles", systemImage: "switch.2") {
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 // A plain button that pops up a native menu: SwiftUI's Menu can't take a custom face on macOS 13.
                 Button { showAwakeMenu() } label: {
                     ToggleFace(icon: "cup.and.saucer.fill", label: awakeLabel, on: keepAwake.isOn)
@@ -1310,6 +1310,8 @@ private struct ToggleFace: View {
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(theme.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())

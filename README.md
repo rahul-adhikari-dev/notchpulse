@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/notch-closed.png" width="259" alt="Closed notch with CPU and RAM">
+  <img src="docs/notch-closed.png" width="303" alt="Closed notch with a coding agent icon, CPU, RAM and the session count">
 </p>
 
 | System | Today | Tools |

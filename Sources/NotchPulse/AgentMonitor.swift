@@ -100,9 +100,9 @@ final class AgentMonitor: ObservableObject {
         }
         history = next
 
-        // Working first, then waiting for you, then idle; oldest first within each.
+        // Working first, then waiting for you, then idle; newest first within each.
         let rank: (CodingAgent.Status) -> Int = { $0 == .working ? 0 : $0 == .yourTurn ? 1 : 2 }
-        list.sort { rank($0.status) != rank($1.status) ? rank($0.status) < rank($1.status) : $0.started < $1.started }
+        list.sort { rank($0.status) != rank($1.status) ? rank($0.status) < rank($1.status) : $0.started > $1.started }
         if list != agents { agents = list }
     }
 
