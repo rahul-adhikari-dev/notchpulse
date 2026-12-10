@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="https://www.producthunt.com/products/notchpulse?utm_source=github&utm_medium=readme"><img src="https://img.shields.io/badge/Product%20Hunt-NotchPulse-FF6154?style=for-the-badge&logo=producthunt&logoColor=white" alt="NotchPulse on Product Hunt" height="28"></a>
+</p>
+
+<p align="center">
   <img src="docs/demo.gif" width="800" alt="NotchPulse: the notch shows CPU and RAM, then opens into a panel">
 </p>
 
