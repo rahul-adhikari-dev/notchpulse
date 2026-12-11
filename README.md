@@ -54,9 +54,10 @@ pages. **Swipe sideways with two fingers** (or click the tabs) to move between t
   (double-click opens it). The shelf keeps a link to each file, not a copy.
 - **Quick toggles**: keep the Mac awake (30 min / 1 h / 2 h / until off), dark mode, hide desktop
   icons, and sleep the display.
-- **Coding agents**: every Claude Code and Codex CLI session running in a terminal, with its project
-  folder, how long it's been running, and whether it's *Working* or it's *Your turn*. Click one to
-  bring its terminal to the front.
+- **Coding agents**: every Claude Code and Codex CLI session running in a terminal, with the session's
+  title and what it's doing right now: *Needs you* (waiting on an approval or a question), *Working*
+  (and the command it's running), *Your turn* or *Idle*. A line underneath shows today's tokens per
+  agent and your Codex plan limit. Click a session to bring its terminal to the front.
 
 **In the closed notch**
 - The ears show one thing at a time, in this order: a live event, a meeting within 10 minutes,
@@ -66,9 +67,10 @@ pages. **Swipe sideways with two fingers** (or click the tabs) to move between t
   or when a download finishes.
 - A **green dot** while any app is using the camera, an **orange dot** for the microphone, and a
   cup while keep-awake is on.
-- While a **coding agent** runs, its icon sits at the left edge of the notch (teal dot: working,
-  amber: your turn) and the number of sessions at the right. When one finishes, the notch shows
-  **Done** and the project name.
+- While a **coding agent** runs, its icon sits at the left edge of the notch (orange dot: needs you,
+  teal: working, blue: your turn) and the number of sessions at the right. When one needs your
+  approval you get a notification (unless its terminal is already in front); when one finishes,
+  the notch shows **Done**.
 - The notch stays put while you swipe between desktops.
 
 **Alerts** send a notification and make a glowing strip appear under the notch when CPU stays
@@ -102,10 +104,12 @@ while the panel is open, and it reacts to macOS events instead of constantly che
 - **Camera / mic dots** show *that* a device is in use. macOS doesn't reveal which app is using it.
 - **AirPods battery** isn't always available, so some devices show just "Connected".
 - **Keep awake** ends when you quit NotchPulse.
-- **Coding agents** show Codex's mark, and Claude's icon from the Claude app when it's installed
-  (otherwise a terminal icon). *Working* is worked out from what the agent is doing (a running
-  command, or Claude Code keeping the Mac awake mid-task), so it can lag by a few seconds. Hide the tile
-  in Settings › Tiles and the check stops entirely.
+- **Coding agents** are read from each session's own log on your Mac (`~/.claude/projects`,
+  `~/.codex/sessions`); nothing is sent anywhere. Without the optional hook, *Needs you* is inferred
+  after a few quiet seconds on a pending command. For exact, instant approval alerts, click
+  **Install** in Settings › Agents: it adds one hook to `~/.claude/settings.json` (a backup is kept)
+  and **Remove** takes it out. Codex doesn't log approval prompts, so for Codex it's always inferred.
+  Hide the tile in Settings › Tiles and the check stops entirely.
 - **CPU temperature** and **staying put while you switch desktops** rely on parts of macOS that Apple
   doesn't officially support. If an update breaks them, the tile shows Normal / Warm / Hot instead
   and the notch slides with the desktop.
