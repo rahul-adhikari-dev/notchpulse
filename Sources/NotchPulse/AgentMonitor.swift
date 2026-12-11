@@ -5,49 +5,90 @@ import Darwin
 struct CodingAgent: Identifiable, Equatable {
     enum Kind: String { case claude, codex }
     enum Status: Equatable {
+        /// Thinking, streaming or running a tool.
         case working
-        /// Finished a turn while NotchPulse was watching: it's waiting for you.
+        /// Stopped on a permission prompt or a question.
+        case needsYou(String)
+        /// Finished its turn: your move.
         case yourTurn
-        /// Idle since before NotchPulse saw it work.
+        /// Finished a while ago, or nothing has happened yet.
         case idle
+
+        var rank: Int {
+            switch self {
+            case .needsYou: return 0
+            case .working: return 1
+            case .yourTurn: return 2
+            case .idle: return 3
+            }
+        }
+        var label: String {
+            switch self {
+            case .working: return "Working"
+            case .needsYou: return "Needs you"
+            case .yourTurn: return "Your turn"
+            case .idle: return "Idle"
+            }
+        }
+        var isNeedsYou: Bool { if case .needsYou = self { return true } else { return false } }
     }
 
     let pid: pid_t
     let kind: Kind
-    let project: String
+    let cwd: String
     let started: Date
     var status: Status
+    /// The session's title, as the agent named it.
+    var title: String?
+    /// The agent's last message, the tool it's running, or what it's waiting for.
+    var detail: String?
+    var lastActivity: Date
+    var today: Tokens
 
     var id: pid_t { pid }
     var name: String { kind == .claude ? "Claude Code" : "Codex" }
+    var project: String { cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent }
+    var heading: String {
+        guard let t = title, !t.isEmpty else { return project.isEmpty ? name : project }
+        guard !t.contains(" "), t.contains("-") else { return t }
+        let words = t.split(separator: "-").map(String.init)
+        return ([words[0].prefix(1).uppercased() + words[0].dropFirst()] + words.dropFirst()).joined(separator: " ")
+    }
 }
 
-/// Finds running Claude Code and Codex CLI sessions and whether each is working.
+/// Finds running Claude Code and Codex sessions and reads each one's own session log to know what
+/// it's doing: working, waiting on a permission prompt, or finished.
 ///
-/// Cost: one `proc_listpids` for the user's own processes plus a name lookup each (about 1 ms for
-/// ~400 processes), every 5 seconds, on a background queue. Command lines and folders are read only
-/// for the handful of processes named `claude` or `codex`. Nothing is published unless the list or a
-/// status changes, so an unchanged scan never redraws anything.
+/// Cost: a process scan (about 1 ms) and a stat() of each recent log every 5 seconds, on a background
+/// queue. A log is parsed only when it grows, and only the new bytes. The first look at a log walks back
+/// from its end only as far as today, so even gigabyte-sized transcripts are never read whole.
+/// Nothing is published unless something changed.
 @MainActor
 final class AgentMonitor: ObservableObject {
     @Published private(set) var agents: [CodingAgent] = []
+    /// Tokens used today across every session, running or finished, by agent.
+    @Published private(set) var todayTokens: [CodingAgent.Kind: Tokens] = [:]
+    /// Codex's plan limits, as Codex last reported them.
+    @Published private(set) var codexLimits: [UsageLimit] = []
 
-    /// Called when an agent finishes a turn (working → idle).
+    /// Called when an agent finishes a turn (working → your turn).
     var onFinished: ((CodingAgent) -> Void)?
+    /// Called when an agent stops to wait for you (a permission prompt or a question).
+    var onNeedsYou: ((CodingAgent) -> Void)?
 
     private var timer: Timer?
-    private let queue = DispatchQueue(label: "notchpulse.agents", qos: .utility)
+    private let worker = AgentWorker()
     private var scanning = false
-    /// Per-pid memory for the working/idle decision, so one quiet sample doesn't flip the state.
-    private var history: [pid_t: (cpu: UInt64, busy: Bool, quiet: Int, everWorked: Bool)] = [:]
+    private var previous: [pid_t: CodingAgent.Status] = [:]
+    private var firstPass = true
 
     var isRunning: Bool { timer != nil }
 
-    /// Seconds between scans. 5 s keeps the closed notch at about 0.1% CPU over its baseline.
-    static let interval: TimeInterval = 5
+    nonisolated static let interval: TimeInterval = 5
 
     func start() {
         guard timer == nil else { return }
+        firstPass = true
         scan()
         let t = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.scan() }
@@ -60,50 +101,35 @@ final class AgentMonitor: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
-        history = [:]
+        previous = [:]
+        worker.reset()
         if !agents.isEmpty { agents = [] }
     }
 
     private func scan() {
         guard !scanning else { return }
         scanning = true
-        let previous = history
-        queue.async { [weak self] in
-            let found = AgentScanner.scan()
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.apply(found, previous: previous) }
-            }
+        let worker = worker
+        Task.detached(priority: .utility) {
+            let snap = worker.step()
+            await MainActor.run { [weak self] in self?.apply(snap) }
         }
     }
 
-    private func apply(_ found: [AgentScanner.Found], previous: [pid_t: (cpu: UInt64, busy: Bool, quiet: Int, everWorked: Bool)]) {
+    private func apply(_ s: AgentWorker.Snapshot) {
         scanning = false
         guard timer != nil else { return }
-        var next: [pid_t: (cpu: UInt64, busy: Bool, quiet: Int, everWorked: Bool)] = [:]
-        var list: [CodingAgent] = []
-
-        for f in found {
-            let prev = previous[f.pid]
-            // 3% of one core since the last scan means it's streaming output or redrawing a spinner.
-            let cpuBusy = prev.map { f.cpuNs &- $0.cpu > UInt64(Self.interval * 30_000_000) } ?? false
-            let activeNow = f.hasWorkChild || cpuBusy
-            // Needs two quiet samples in a row (about 10 s) before it counts as finished.
-            let quiet = activeNow ? 0 : (prev?.quiet ?? 2) + 1
-            let busy = quiet < 2
-            let everWorked = (prev?.everWorked ?? false) || busy
-            next[f.pid] = (f.cpuNs, busy, quiet, everWorked)
-
-            let status: CodingAgent.Status = busy ? .working : (everWorked ? .yourTurn : .idle)
-            let agent = CodingAgent(pid: f.pid, kind: f.kind, project: f.project, started: f.started, status: status)
-            list.append(agent)
-            if let prev, prev.busy, !busy { onFinished?(agent) }
+        for a in s.agents {
+            if !firstPass, let old = previous[a.pid], old != a.status {
+                if a.status.isNeedsYou, !old.isNeedsYou { onNeedsYou?(a) }
+                if a.status == .yourTurn, old == .working || old.isNeedsYou { onFinished?(a) }
+            }
         }
-        history = next
-
-        // Working first, then waiting for you, then idle; newest first within each.
-        let rank: (CodingAgent.Status) -> Int = { $0 == .working ? 0 : $0 == .yourTurn ? 1 : 2 }
-        list.sort { rank($0.status) != rank($1.status) ? rank($0.status) < rank($1.status) : $0.started > $1.started }
-        if list != agents { agents = list }
+        previous = Dictionary(uniqueKeysWithValues: s.agents.map { ($0.pid, $0.status) })
+        firstPass = false
+        if s.agents != agents { agents = s.agents }
+        if s.today != todayTokens { todayTokens = s.today }
+        if s.limits != codexLimits { codexLimits = s.limits }
     }
 
     /// Brings the terminal app that hosts this agent to the front, if one can be found.
@@ -117,6 +143,159 @@ final class AgentMonitor: ObservableObject {
             }
             p = parent
         }
+    }
+}
+
+// MARK: - Background work
+
+/// Everything that touches the file system or the process table. Used from one task at a time.
+final class AgentWorker: @unchecked Sendable {
+    struct Snapshot {
+        var agents: [CodingAgent] = []
+        var today: [CodingAgent.Kind: Tokens] = [:]
+        var limits: [UsageLimit] = []
+    }
+
+    private var claudeLogs: [URL: ClaudeLog] = [:]
+    private var codexLogs: [URL: CodexLog] = [:]
+    private var lastDiscovery = Date.distantPast
+    private var cpu: [pid_t: (ns: UInt64, quiet: Int)] = [:]
+    private let hooks = HookEvents()
+    private let lock = NSLock()
+
+    private let claudeRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+    private let codexRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions")
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        claudeLogs = [:]; codexLogs = [:]; cpu = [:]; lastDiscovery = .distantPast
+    }
+
+    func step() -> Snapshot {
+        lock.lock(); defer { lock.unlock() }
+        let now = Date()
+        if now.timeIntervalSince(lastDiscovery) > 30 { discover(now); lastDiscovery = now }
+        for log in claudeLogs.values { refreshIfChanged(log.tail) { log.refresh() } }
+        for log in codexLogs.values { refreshIfChanged(log.tail) { log.refresh() } }
+        hooks.refresh()
+
+        let procs = AgentScanner.scan()
+        var nextCPU: [pid_t: (ns: UInt64, quiet: Int)] = [:]
+        var busy: [pid_t: Bool] = [:]
+        for p in procs {
+            let prev = cpu[p.pid]
+            // 3% of one core since the last scan means it's streaming output or redrawing a spinner.
+            let cpuBusy = prev.map { p.cpuNs &- $0.ns > UInt64(AgentMonitor.interval * 30_000_000) } ?? false
+            let quiet = (p.hasWorkChild || cpuBusy) ? 0 : (prev?.quiet ?? 2) + 1
+            nextCPU[p.pid] = (p.cpuNs, quiet)
+            busy[p.pid] = quiet < 2
+        }
+        cpu = nextCPU
+
+        var snap = Snapshot()
+        var used = Set<String>()
+        // Pair each running process with the most recently written log in its folder.
+        for kind in [CodingAgent.Kind.claude, .codex] {
+            var byFolder: [String: [AgentScanner.Found]] = [:]
+            for p in procs where p.kind == kind { byFolder[p.cwd, default: []].append(p) }
+            for (folder, group) in byFolder {
+                let logs: [(id: String, state: LogState, modified: Date)] = kind == .claude
+                    ? claudeLogs.values.filter { $0.state.cwd == folder }.map { ($0.tail.url.path, $0.state, $0.tail.modified) }
+                    : codexLogs.values.filter { $0.state.cwd == folder }.map { ($0.tail.url.path, $0.state, $0.tail.modified) }
+                let candidates = logs.filter { !used.contains($0.id) }.sorted { $0.modified > $1.modified }
+                for (i, p) in group.sorted(by: { $0.started > $1.started }).enumerated() {
+                    let log = i < candidates.count && candidates[i].modified >= p.started.addingTimeInterval(-5) ? candidates[i] : nil
+                    if let log { used.insert(log.id) }
+                    snap.agents.append(agent(p, log: log?.state, modified: log?.modified, busy: busy[p.pid] ?? false, now: now))
+                }
+            }
+        }
+        snap.agents.sort {
+            $0.status.rank != $1.status.rank ? $0.status.rank < $1.status.rank : $0.lastActivity > $1.lastActivity
+        }
+
+        // Today's tokens, from every log written today (running or not).
+        var newestLimits: (Date, [UsageLimit])?
+        for log in claudeLogs.values where log.state.today.total > 0 { snap.today[.claude, default: Tokens()] += log.state.today }
+        for log in codexLogs.values {
+            if log.state.today.total > 0 { snap.today[.codex, default: Tokens()] += log.state.today }
+            if let d = log.limitsUpdated, !log.limits.isEmpty, d > (newestLimits?.0 ?? .distantPast) { newestLimits = (d, log.limits) }
+        }
+        snap.limits = newestLimits?.1 ?? []
+        return snap
+    }
+
+    private func agent(_ p: AgentScanner.Found, log: LogState?, modified: Date?, busy: Bool, now: Date) -> CodingAgent {
+        // The last message, not the file's last write: Claude Code also appends bookkeeping lines.
+        let last = log?.lastTimestamp ?? modified ?? p.started
+        let quietFor = now.timeIntervalSince(max(last, modified ?? last))
+        let sinceMessage = now.timeIntervalSince(last)
+        var status: CodingAgent.Status
+        var detail = log?.lastText.map { AgentText.snippet($0) }
+
+        if let log {
+            if let wait = hooks.waiting(sessionId: log.sessionId, after: log.lastTimestamp) {
+                status = .needsYou(wait)
+            } else if let tool = log.pendingTools.values.sorted().first {
+                // A tool call with no result: running if something is happening, otherwise a prompt is up.
+                status = busy || quietFor < 4 ? .working : .needsYou("Waiting to run \(tool)")
+                if status == .working { detail = "Running \(tool)" }
+            } else if let why = log.waitingReason {
+                status = .needsYou(why)
+            } else if log.endedTurn {
+                status = sinceMessage > 30 * 60 ? .idle : .yourTurn
+            } else if log.sawActivity {
+                // A turn that went quiet without ending was most likely interrupted.
+                status = (!busy && quietFor > 120) ? .yourTurn : .working
+            } else {
+                status = busy ? .working : .idle
+            }
+            if case .needsYou(let why) = status { detail = why }
+        } else {
+            status = busy ? .working : .idle
+            if !busy { detail = "New session" }
+        }
+
+        return CodingAgent(pid: p.pid, kind: p.kind, cwd: log?.cwd.isEmpty == false ? log!.cwd : p.cwd,
+                           started: p.started, status: status, title: log?.title, detail: detail,
+                           lastActivity: last, today: log?.today ?? Tokens())
+    }
+
+    private func refreshIfChanged(_ tail: LogTail, _ refresh: () -> Void) {
+        let before = (tail.size, tail.modified)
+        tail.stat()
+        if tail.offset == 0 || before != (tail.size, tail.modified) { refresh() }
+    }
+
+    /// Finds logs written in the last day and a half; forgets older ones.
+    private func discover(_ now: Date) {
+        let fm = FileManager.default
+        let cutoff = now.addingTimeInterval(-36 * 3600)
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        func recent(_ f: URL) -> Bool {
+            f.pathExtension == "jsonl" && ((try? f.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast) > cutoff
+        }
+
+        var seen = Set<URL>()
+        for dir in (try? fm.contentsOfDirectory(at: claudeRoot, includingPropertiesForKeys: nil)) ?? [] {
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [] where recent(f) {
+                seen.insert(f)
+                if claudeLogs[f] == nil { claudeLogs[f] = ClaudeLog(url: f) }
+            }
+        }
+        for k in claudeLogs.keys where !seen.contains(k) { claudeLogs[k] = nil }
+
+        seen = []
+        let cal = Calendar.current
+        for day in [now, now.addingTimeInterval(-86_400)] {
+            let c = cal.dateComponents([.year, .month, .day], from: day)
+            let dir = codexRoot.appendingPathComponent(String(format: "%04d/%02d/%02d", c.year!, c.month!, c.day!))
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [] where recent(f) {
+                seen.insert(f)
+                if codexLogs[f] == nil { codexLogs[f] = CodexLog(url: f) }
+            }
+        }
+        for k in codexLogs.keys where !seen.contains(k) { codexLogs[k] = nil }
     }
 }
 
@@ -181,10 +360,23 @@ enum AgentIcon {
 // MARK: - Process scan (background queue)
 
 enum AgentScanner {
+    /// True when the terminal hosting this process is the app in front.
+    @MainActor
+    static func terminalIsFrontmost(for pid: pid_t) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+        var p = pid
+        for _ in 0..<12 {
+            guard let parent = parent(of: p), parent > 1 else { return false }
+            if parent == front { return true }
+            p = parent
+        }
+        return false
+    }
+
     struct Found {
         let pid: pid_t
         let kind: CodingAgent.Kind
-        let project: String
+        let cwd: String
         let started: Date
         let cpuNs: UInt64
         /// A shell (a tool call) or `caffeinate` (Claude Code holds it for the whole turn) is running under it.
@@ -239,7 +431,7 @@ enum AgentScanner {
             out.append(Found(
                 pid: pid,
                 kind: kind,
-                project: (currentFolder(pid) as NSString).lastPathComponent,
+                cwd: currentFolder(pid),
                 started: Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec)),
                 cpuNs: cpuTime(pid),
                 hasWorkChild: kids.contains(where: workChildren.contains)

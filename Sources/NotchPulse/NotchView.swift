@@ -66,7 +66,9 @@ struct NotchView: View {
         // Concave shoulders blend the shape into the menu bar; none when the closed notch shows nothing.
         let shoulder: CGFloat = state.isExpanded ? NotchGeometry.expandedShoulder
             : (state.collapsedSize.width > g.notchWidth + 1 ? NotchGeometry.collapsedShoulder : 0)
-        let shape = NotchShape(bottomRadius: radius, shoulder: shoulder)
+        let shape = NotchShape(bottomRadius: radius, shoulder: shoulder,
+                               stem: state.isExpanded ? g.notchWidth + 2 * NotchGeometry.stemPadding : 0,
+                               stemHeight: g.notchHeight)
 
         ZStack(alignment: .top) {
             // Collapsed is always black so it melts into the hardware notch.
@@ -78,7 +80,6 @@ struct NotchView: View {
                     state: state, settings: settings, metrics: stores.metrics, stores: stores,
                     geometry: g, openSettings: openSettings, selectSlide: selectSlide
                 ) { setExpanded(false) }
-                .padding(.horizontal, shoulder)
                 // The shape grows first, then the content settles in.
                 .transition(.asymmetric(
                     insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
@@ -126,21 +127,43 @@ struct NotchView: View {
 struct NotchShape: Shape {
     var bottomRadius: CGFloat
     var shoulder: CGFloat = 0
+    /// Open panel: only this much width (the notch) sits in the menu bar; the panel widens below it,
+    /// so the app menus and status items either side stay visible. 0 = the whole top edge.
+    var stem: CGFloat = 0
+    var stemHeight: CGFloat = 0
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(bottomRadius, shoulder) }
-        set { bottomRadius = newValue.first; shoulder = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(bottomRadius, shoulder), stem) }
+        set { bottomRadius = newValue.first.first; shoulder = newValue.first.second; stem = newValue.second }
     }
 
     func path(in rect: CGRect) -> Path {
         let s = min(shoulder, rect.width / 4, rect.height / 2)
-        let left = rect.minX + s, right = rect.maxX - s
-        let r = min(bottomRadius, (rect.height - s) / 2, (right - left) / 2)
+        let flare: CGFloat = 12, corner: CGFloat = 16
+        let half = stem / 2
+        let useStem = stem > 0 && stemHeight > 0 && rect.midX + half + s + flare + corner < rect.maxX
+        let left = useStem ? rect.minX : rect.minX + s
+        let right = useStem ? rect.maxX : rect.maxX - s
+        let top = useStem ? rect.minY + stemHeight : rect.minY + s
+        let r = min(bottomRadius, (rect.maxY - top) / 2, (right - left) / 2)
         var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        if s > 0 {
-            p.addQuadCurve(to: CGPoint(x: right, y: rect.minY + s), control: CGPoint(x: right, y: rect.minY))
+
+        if useStem {
+            let sl = rect.midX - half, sr = rect.midX + half
+            p.move(to: CGPoint(x: sl - s, y: rect.minY))
+            p.addLine(to: CGPoint(x: sr + s, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: sr, y: rect.minY + s), control: CGPoint(x: sr, y: rect.minY))
+            p.addLine(to: CGPoint(x: sr, y: top - flare))
+            // Concave flare out under the menu bar, then the panel's own rounded top corner.
+            p.addQuadCurve(to: CGPoint(x: sr + flare, y: top), control: CGPoint(x: sr, y: top))
+            p.addLine(to: CGPoint(x: right - corner, y: top))
+            p.addQuadCurve(to: CGPoint(x: right, y: top + corner), control: CGPoint(x: right, y: top))
+        } else {
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            if s > 0 {
+                p.addQuadCurve(to: CGPoint(x: right, y: top), control: CGPoint(x: right, y: rect.minY))
+            }
         }
         p.addLine(to: CGPoint(x: right, y: rect.maxY - r))
         p.addArc(center: CGPoint(x: right - r, y: rect.maxY - r), radius: r,
@@ -148,9 +171,19 @@ struct NotchShape: Shape {
         p.addLine(to: CGPoint(x: left + r, y: rect.maxY))
         p.addArc(center: CGPoint(x: left + r, y: rect.maxY - r), radius: r,
                  startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
-        p.addLine(to: CGPoint(x: left, y: rect.minY + s))
-        if s > 0 {
-            p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY), control: CGPoint(x: left, y: rect.minY))
+        if useStem {
+            let sl = rect.midX - half
+            p.addLine(to: CGPoint(x: left, y: top + corner))
+            p.addQuadCurve(to: CGPoint(x: left + corner, y: top), control: CGPoint(x: left, y: top))
+            p.addLine(to: CGPoint(x: sl - flare, y: top))
+            p.addQuadCurve(to: CGPoint(x: sl, y: top - flare), control: CGPoint(x: sl, y: top))
+            p.addLine(to: CGPoint(x: sl, y: rect.minY + s))
+            p.addQuadCurve(to: CGPoint(x: sl - s, y: rect.minY), control: CGPoint(x: sl, y: rect.minY))
+        } else {
+            p.addLine(to: CGPoint(x: left, y: top))
+            if s > 0 {
+                p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY), control: CGPoint(x: left, y: rect.minY))
+            }
         }
         p.closeSubpath()
         return p
@@ -456,6 +489,8 @@ struct ExpandedPanel: View {
         let slides = PanelLayout.slides(settings)
         let index = min(state.slideIndex, max(slides.count - 1, 0))
         VStack(spacing: 0) {
+            // The menu bar band holds only the notch; everything starts below it.
+            Color.clear.frame(height: geometry.notchHeight)
             header(slides: slides, index: index)
             ZStack(alignment: .top) {
                 if slides.isEmpty {
@@ -505,7 +540,7 @@ struct ExpandedPanel: View {
         }
     }
 
-    // MARK: header: it shares the notch's own band, either side of the camera
+    // MARK: header: the first row under the menu bar
 
     private func header(slides: [Slide], index: Int) -> some View {
         HStack(spacing: 0) {
@@ -521,8 +556,6 @@ struct ExpandedPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 18)
-
-            Color.clear.frame(width: geometry.notchWidth)
 
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
@@ -549,7 +582,8 @@ struct ExpandedPanel: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 12)
         }
-        .frame(height: geometry.notchHeight)
+        .frame(height: PanelLayout.headerHeight)
+        .padding(.top, 4)
     }
 
     // MARK: lead tile
@@ -1266,7 +1300,8 @@ private struct WeekStrip: View {
 func agentColor(_ status: CodingAgent.Status) -> Color {
     switch status {
     case .working: return Color(red: 0.13, green: 0.83, blue: 0.93)
-    case .yourTurn: return Color(red: 1.0, green: 0.72, blue: 0.25)
+    case .needsYou: return Color(red: 1.0, green: 0.55, blue: 0.2)
+    case .yourTurn: return Color(red: 0.45, green: 0.65, blue: 1.0)
     case .idle: return Color.white.opacity(0.35)
     }
 }
@@ -1315,7 +1350,7 @@ private struct AgentBadge: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(side == .left ? .leading : .trailing, 4)
-            .help(monitor.agents.map { "\($0.name) · \($0.project)" }.joined(separator: "\n"))
+            .help(monitor.agents.map { "\($0.heading) · \($0.status.label)" }.joined(separator: "\n"))
         }
     }
 }
@@ -1335,6 +1370,12 @@ private struct AgentsTile: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 6) {
                             ForEach(monitor.agents) { row($0, now: context.date) }
+                            if let usage = usageLine { Text(usage)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(theme.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(1)
+                            }
                         }
                     }
                 }
@@ -1343,7 +1384,8 @@ private struct AgentsTile: View {
     }
 
     private func row(_ a: CodingAgent, now: Date) -> some View {
-        let status = a.status == .working ? "Working" : a.status == .yourTurn ? "Your turn" : "Idle"
+        let status = a.status.label
+        let attention = a.status.isNeedsYou || a.status == .yourTurn
         return Button { AgentMonitor.revealTerminal(for: a.pid) } label: {
             HStack(spacing: 8) {
                 AgentIconView(kind: a.kind, size: 18)
@@ -1354,23 +1396,50 @@ private struct AgentsTile: View {
                             .offset(x: 2, y: 2)
                     }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(a.project.isEmpty ? a.name : a.project)
+                    Text(a.heading)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(theme.primary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                    // Only "your turn" is spelled out: it's the one that needs you.
-                    Text(a.status == .yourTurn ? "Your turn · \(a.name)" : "\(a.name) · \(Self.elapsed(from: a.started, to: now))")
-                        .font(.system(size: 9.5, weight: a.status == .yourTurn ? .semibold : .regular))
-                        .foregroundStyle(a.status == .yourTurn ? agentColor(.yourTurn) : theme.secondary)
+                        .truncationMode(.tail)
+                    Text(subtitle(a, now: now))
+                        .font(.system(size: 9.5, weight: attention ? .semibold : .regular))
+                        .foregroundStyle(attention ? agentColor(a.status) : theme.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(status) · show its terminal")
+        .help([status, a.detail].compactMap { $0 }.joined(separator: "\n") + "\nClick to show its terminal")
+    }
+
+    /// "Today: Claude 382M · Codex 29K · Codex limit 52%"
+    private var usageLine: String? {
+        var parts: [String] = []
+        if let c = monitor.todayTokens[.claude], c.total > 0 { parts.append("Claude \(AgentText.tokens(c.total))") }
+        if let c = monitor.todayTokens[.codex], c.total > 0 { parts.append("Codex \(AgentText.tokens(c.total))") }
+        if let l = monitor.codexLimits.max(by: { $0.usedPercent < $1.usedPercent }) {
+            parts.append("Codex limit \(Int(l.usedPercent.rounded()))%")
+        }
+        return parts.isEmpty ? nil : "Today: " + parts.joined(separator: " · ")
+    }
+
+    /// "Needs you · Waiting to run Bash", "Working · Running Bash · 12K today", "Your turn · NotchPulse".
+    private func subtitle(_ a: CodingAgent, now: Date) -> String {
+        var parts = [a.status.label]
+        switch a.status {
+        case .needsYou(let why):
+            // "Claude needs your permission to use Bash" → "Approve Bash"
+            parts.append(why.replacingOccurrences(of: "Claude needs your permission to use ", with: "Approve "))
+        case .working: if let d = a.detail, d.hasPrefix("Running") { parts.append(d) }
+        default: break
+        }
+        if a.heading != a.project, !a.project.isEmpty { parts.append(a.project) }
+        if a.today.total > 0 { parts.append("\(AgentText.tokens(a.today.total)) today") }
+        if parts.count == 1 { parts.append(Self.elapsed(from: a.started, to: now)) }
+        return parts.joined(separator: " · ")
     }
 
     static func elapsed(from start: Date, to now: Date) -> String {

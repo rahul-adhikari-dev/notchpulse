@@ -4,6 +4,14 @@ import ServiceManagement
 import Combine
 
 @main
+struct NotchPulseMain {
+    static func main() {
+        // Claude Code calls `NotchPulse --hook` for agent events: record it and exit, no UI.
+        if CommandLine.arguments.contains("--hook") { AgentHooks.runHookMode() }
+        NotchPulseApp.main()
+    }
+}
+
 struct NotchPulseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
@@ -200,7 +208,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stores.agents.onFinished = { [weak self] agent in
             guard let self, !self.state.isExpanded else { return }
             self.stores.events.show(LiveEvent(icon: "checkmark.circle.fill", title: "Done",
-                                              detail: agent.project.isEmpty ? agent.name : agent.project, color: Color(red: 1.0, green: 0.72, blue: 0.25)))
+                                              detail: agent.heading, color: Color(red: 0.45, green: 0.65, blue: 1.0)))
+        }
+        stores.agents.onNeedsYou = { [weak self] agent in
+            guard let self else { return }
+            if !self.state.isExpanded {
+                self.stores.events.show(LiveEvent(icon: "hand.raised.fill", title: "Needs you",
+                                                  detail: agent.heading, color: Color(red: 1.0, green: 0.55, blue: 0.2)))
+            }
+            // Only worth a banner when you're not already looking at that terminal.
+            if !AgentScanner.terminalIsFrontmost(for: agent.pid) {
+                var why = ""
+                if case .needsYou(let w) = agent.status { why = w }
+                Notifier.post(title: "\(agent.name) needs you · \(agent.project)", body: why)
+            }
         }
         syncAgents()
 
@@ -400,11 +421,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return e
         }) { panelMonitors.append(m) }
+        // The menu bar either side of the notch stays usable: clicks there go to the app's menus.
+        let track: (NSEvent) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMenuBarPassThrough() }
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: track) { panelMonitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { e in track(e); return e }) {
+            panelMonitors.append(m)
+        }
     }
 
     private func removePanelMonitors() {
         panelMonitors.forEach(NSEvent.removeMonitor)
         panelMonitors.removeAll()
+        panel?.ignoresMouseEvents = false
+        inMenuBarSide = false
+    }
+
+    private var inMenuBarSide = false
+
+    /// True when the pointer is in the menu bar but beside the notch, where the open panel is see-through.
+    private func pointerInMenuBarSide() -> Bool {
+        guard let panel, state.isExpanded else { return false }
+        let p = NSEvent.mouseLocation
+        let f = panel.frame
+        let g = state.geometry
+        let stemHalf = g.notchWidth / 2 + NotchGeometry.stemPadding + NotchGeometry.expandedShoulder
+        return f.contains(p) && p.y > f.maxY - g.notchHeight && abs(p.x - f.midX) > stemHalf
+    }
+
+    private func updateMenuBarPassThrough() {
+        let side = pointerInMenuBarSide()
+        guard side != inMenuBarSide else { return }
+        inMenuBarSide = side
+        panel?.ignoresMouseEvents = side
+        if side { pointerExited() } else { pointerEntered() }
     }
 
     private func applyFrame(expanded: Bool) {

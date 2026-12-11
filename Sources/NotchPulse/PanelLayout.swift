@@ -84,6 +84,7 @@ enum PanelLayout {
     nonisolated static let maxMeterRows = 4
     /// Height of the tile area. Fixed, so switching pages never makes the panel jump.
     nonisolated static let contentHeight: CGFloat = 176
+    nonisolated static let headerHeight: CGFloat = 28
     nonisolated static let topGap: CGFloat = 6
     nonisolated static let bottomPadding: CGFloat = 16
 

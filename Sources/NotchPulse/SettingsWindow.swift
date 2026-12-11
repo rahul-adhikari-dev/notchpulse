@@ -11,6 +11,7 @@ struct SettingsView: View {
             appearance.tabItem { Label("Appearance", systemImage: "rectangle.topthird.inset.filled") }
             tiles.tabItem { Label("Tiles", systemImage: "square.grid.2x2") }
             alerts.tabItem { Label("Alerts", systemImage: "bell") }
+            AgentSettings().tabItem { Label("Agents", systemImage: "terminal") }
         }
         .padding(16)
         .frame(width: 480, height: 470)
@@ -213,5 +214,45 @@ final class SettingsWindowController {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Coding agents: what the notch shows, and the optional Claude Code hook for exact approval alerts.
+private struct AgentSettings: View {
+    @State private var installed = AgentHooks.installed
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section("How it works") {
+                Text("NotchPulse finds Claude Code and Codex sessions running in your terminals and reads each one's own session log on this Mac, so it knows whether it is working, needs you, or has finished. Nothing is sent anywhere.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("Orange: waiting for your approval or answer. Teal: working. Blue: finished, your turn. Click a session in the Coding agents tile to bring its terminal to the front.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Exact approval alerts for Claude Code") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(installed ? "Installed" : "Not installed").font(.body.weight(.medium))
+                        Text("Without it, NotchPulse infers a permission prompt after a few quiet seconds. With it, Claude Code tells NotchPulse the moment it asks.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(installed ? "Remove" : "Install") {
+                        do { try AgentHooks.setInstalled(!installed); error = nil } catch { self.error = error.localizedDescription }
+                        installed = AgentHooks.installed
+                    }
+                }
+                Text("Adds a small hook to ~/.claude/settings.json (a backup is saved next to it). It runs in the background and only notes the event for NotchPulse. Remove takes it out again.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let error { Text(error).font(.callout).foregroundStyle(.red) }
+            }
+            Section("Codex") {
+                Text("Codex doesn't log when it's waiting for approval, so for Codex that state is inferred from a pending command that isn't running.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { installed = AgentHooks.installed }
     }
 }
